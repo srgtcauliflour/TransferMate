@@ -1,0 +1,420 @@
+#import <UIKit/UIKit.h>
+#import <CoreImage/CoreImage.h>
+#import "TMCodec.h"
+
+static const NSUInteger inlineLimit = 256 * 1024;
+static NSString *sizeText(uint64_t bytes) {
+    return [NSByteCountFormatter stringFromByteCount:(int64_t)bytes countStyle:NSByteCountFormatterCountStyleFile];
+}
+static UIColor *blue(void) {
+    if (@available(iOS 13, *)) {
+        return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *traits) {
+            return traits.userInterfaceStyle == UIUserInterfaceStyleDark ?
+                [UIColor colorWithRed:.44 green:.76 blue:1 alpha:1] :
+                [UIColor colorWithRed:.04 green:.29 blue:.75 alpha:1];
+        }];
+    }
+    return [UIColor colorWithRed:.04 green:.29 blue:.75 alpha:1];
+}
+static UIColor *ink(void) {
+    if (@available(iOS 13, *)) return UIColor.labelColor;
+    return UIColor.blackColor;
+}
+static NSURL *workFolder(void) {
+    return [[NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES] URLByAppendingPathComponent:@"TransferMate" isDirectory:YES];
+}
+static void cleanUp(void) {
+    [NSFileManager.defaultManager removeItemAtURL:workFolder() error:nil];
+}
+static UIImage *makeQR(NSString *code) {
+    CIFilter *filter = [CIFilter filterWithName:@"CIQRCodeGenerator"];
+    [filter setValue:[code dataUsingEncoding:NSASCIIStringEncoding] forKey:@"inputMessage"];
+    [filter setValue:@"M" forKey:@"inputCorrectionLevel"];
+    CIImage *image = filter.outputImage;
+    if (!image) return nil;
+    image = [image imageByApplyingTransform:CGAffineTransformMakeScale(6, 6)];
+    CGImageRef cg = [[CIContext contextWithOptions:nil] createCGImage:image fromRect:image.extent];
+    if (!cg) return nil;
+    UIImage *result = [UIImage imageWithCGImage:cg];
+    CGImageRelease(cg);
+    return result;
+}
+
+@interface TransferController : UIViewController <UIDocumentPickerDelegate, UITextViewDelegate>
+@property(nonatomic,strong) UIScrollView *scroll;
+@property(nonatomic,strong) UIStackView *stack;
+@property(nonatomic,strong) UITextView *input;
+@property(nonatomic,strong) UIProgressView *bar;
+@property(nonatomic,strong) UILabel *status;
+@property(nonatomic,strong) NSURL *result;
+@property(nonatomic,copy) NSString *code;
+@property(nonatomic) BOOL restoring;
+@property(atomic) BOOL cancelled;
+@property(nonatomic) CFTimeInterval lastUpdate;
+@end
+
+@implementation TransferController
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    cleanUp();
+    self.view.backgroundColor = UIColor.whiteColor;
+    if (@available(iOS 13, *)) self.view.backgroundColor = UIColor.systemBackgroundColor;
+    self.scroll = [UIScrollView new];
+    self.scroll.translatesAutoresizingMaskIntoConstraints = NO;
+    self.scroll.keyboardDismissMode = UIScrollViewKeyboardDismissModeInteractive;
+    [self.view addSubview:self.scroll];
+    self.stack = [UIStackView new];
+    self.stack.axis = UILayoutConstraintAxisVertical;
+    self.stack.spacing = 14;
+    self.stack.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.scroll addSubview:self.stack];
+    UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
+    UILayoutGuide *frame = self.scroll.frameLayoutGuide, *content = self.scroll.contentLayoutGuide;
+    NSLayoutConstraint *width = [self.stack.widthAnchor constraintEqualToAnchor:frame.widthAnchor constant:-48];
+    width.priority = 999;
+    [NSLayoutConstraint activateConstraints:@[
+        [self.scroll.leftAnchor constraintEqualToAnchor:safe.leftAnchor],
+        [self.scroll.rightAnchor constraintEqualToAnchor:safe.rightAnchor],
+        [self.scroll.topAnchor constraintEqualToAnchor:safe.topAnchor],
+        [self.scroll.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor],
+        [content.widthAnchor constraintEqualToAnchor:frame.widthAnchor],
+        [self.stack.centerXAnchor constraintEqualToAnchor:content.centerXAnchor],
+        width, [self.stack.widthAnchor constraintLessThanOrEqualToConstant:500],
+        [self.stack.topAnchor constraintEqualToAnchor:content.topAnchor constant:30],
+        [self.stack.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:-30]
+    ]];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(keyboard:) name:UIKeyboardWillChangeFrameNotification object:nil];
+    [self home];
+}
+- (void)keyboard:(NSNotification *)note {
+    CGRect rect = [self.view convertRect:[note.userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue] fromView:nil];
+    CGFloat cover = MAX(0, CGRectGetMaxY(self.scroll.frame) - CGRectGetMinY(rect));
+    self.scroll.contentInset = UIEdgeInsetsMake(0, 0, cover, 0);
+    if (cover && self.input.isFirstResponder) {
+        [self.scroll scrollRectToVisible:[self.input convertRect:CGRectInset(self.input.bounds, 0, -36) toView:self.scroll] animated:YES];
+    }
+}
+- (UILabel *)label:(NSString *)text style:(UIFontTextStyle)style {
+    UILabel *l = [UILabel new];
+    l.numberOfLines = 0;
+    l.font = [UIFont preferredFontForTextStyle:style];
+    l.adjustsFontForContentSizeCategory = YES;
+    l.textColor = ink();
+    l.text = text;
+    [self.stack addArrangedSubview:l];
+    return l;
+}
+- (void)startPage:(NSString *)title detail:(NSString *)detail {
+    [self.view endEditing:YES];
+    self.input = nil;
+    for (UIView *v in self.stack.arrangedSubviews) [v removeFromSuperview];
+    self.scroll.contentOffset = CGPointZero;
+    UILabel *heading = [self label:title style:UIFontTextStyleLargeTitle];
+    heading.font = [[UIFontMetrics metricsForTextStyle:UIFontTextStyleLargeTitle] scaledFontForFont:[UIFont boldSystemFontOfSize:32]];
+    heading.accessibilityTraits |= UIAccessibilityTraitHeader;
+    UILabel *subtitle = [self label:detail style:UIFontTextStyleBody];
+    if (@available(iOS 13, *)) subtitle.textColor = UIColor.secondaryLabelColor;
+    [self.stack setCustomSpacing:26 afterView:subtitle];
+    UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification, heading);
+}
+- (UIButton *)button:(NSString *)title primary:(BOOL)primary action:(SEL)action {
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+    [b setTitle:title forState:UIControlStateNormal];
+    b.titleLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
+    b.titleLabel.adjustsFontForContentSizeCategory = YES;
+    b.titleLabel.adjustsFontSizeToFitWidth = YES;
+    b.titleLabel.minimumScaleFactor = .6;
+    b.contentEdgeInsets = UIEdgeInsetsMake(14,12,14,12);
+    b.backgroundColor = primary ? [UIColor colorWithRed:.045 green:.30 blue:.78 alpha:1] : [blue() colorWithAlphaComponent:.10];
+    [b setTitleColor:primary ? UIColor.whiteColor : blue() forState:UIControlStateNormal];
+    b.layer.cornerRadius = 13;
+    [b.heightAnchor constraintGreaterThanOrEqualToConstant:52].active = YES;
+    [b addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    [self.stack addArrangedSubview:b];
+    return b;
+}
+- (void)home {
+    cleanUp();
+    self.code = nil;
+    self.result = nil;
+    [self startPage:@"TransferMate" detail:@"Turn a file into text or rebuild it from the complete code. Everything stays offline."];
+    [self label:@"File to text" style:UIFontTextStyleTitle2];
+    UIButton *open = [self button:@"Choose a file" primary:YES action:@selector(choose:)];
+    open.tag = 1;
+    [self.stack setCustomSpacing:32 afterView:open];
+    [self label:@"Text to file" style:UIFontTextStyleTitle2];
+    self.input = [UITextView new];
+    self.input.delegate = self;
+    self.input.font = [UIFont monospacedDigitSystemFontOfSize:16 weight:UIFontWeightRegular];
+    self.input.textColor = ink();
+    self.input.backgroundColor = [blue() colorWithAlphaComponent:.065];
+    self.input.layer.cornerRadius = 12;
+    self.input.textContainerInset = UIEdgeInsetsMake(12, 8, 12, 8);
+    self.input.autocorrectionType = UITextAutocorrectionTypeNo;
+    self.input.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    self.input.smartQuotesType = UITextSmartQuotesTypeNo;
+    self.input.smartDashesType = UITextSmartDashesTypeNo;
+    self.input.smartInsertDeleteType = UITextSmartInsertDeleteTypeNo;
+    self.input.spellCheckingType = UITextSpellCheckingTypeNo;
+    self.input.keyboardType = UIKeyboardTypeASCIICapable;
+    self.input.accessibilityLabel = @"Enter the complete TransferMate code";
+    [self.input.heightAnchor constraintEqualToConstant:94].active = YES;
+    UIToolbar *toolbar = [UIToolbar new];
+    [toolbar sizeToFit];
+    toolbar.items = @[[[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace target:nil action:nil],
+                      [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self.input action:@selector(resignFirstResponder)]];
+    self.input.inputAccessoryView = toolbar;
+    [self label:@"Paste or type the code below." style:UIFontTextStyleSubheadline];
+    [self.stack addArrangedSubview:self.input];
+    [self button:@"Restore from code" primary:YES action:@selector(pasted)];
+    [self button:@"Open a text file" primary:NO action:@selector(choose:)];
+}
+- (void)message:(NSString *)title detail:(NSString *)detail {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title message:detail preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+- (BOOL)textView:(UITextView *)view shouldChangeTextInRange:(NSRange)range replacementText:(NSString *)text {
+    if (view.text.length - range.length + text.length <= inlineLimit) return YES;
+    [self message:@"Use a text file" detail:@"For long codes, save the entire code as plain text and tap Open a text file."];
+    return NO;
+}
+- (void)choose:(UIButton *)button {
+    self.restoring = button.tag != 1;
+    UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc] initWithDocumentTypes:@[@"public.data"] inMode:UIDocumentPickerModeOpen];
+    picker.delegate = self;
+    [self presentViewController:picker animated:YES completion:nil];
+}
+- (void)documentPicker:(UIDocumentPickerViewController *)picker didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
+    if (urls.firstObject) [self prepare:urls.firstObject local:NO];
+}
+- (void)pasted {
+    NSString *value = [self.input.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (!value.length) {
+        [self.input becomeFirstResponder];
+        return;
+    }
+    self.restoring = YES;
+    NSURL *url = [workFolder() URLByAppendingPathComponent:@"input.txt"];
+    if (![NSFileManager.defaultManager createDirectoryAtURL:workFolder() withIntermediateDirectories:YES attributes:nil error:nil] ||
+        ![value writeToURL:url atomically:YES encoding:NSUTF8StringEncoding error:nil]) {
+        [self message:@"Couldn’t read the code" detail:@"Check the available space on your iPhone."];
+        return;
+    }
+    [self prepare:url local:YES];
+}
+- (void)prepare:(NSURL *)url local:(BOOL)local {
+    NSString *previous = self.input.text;
+    self.cancelled = NO;
+    self.lastUpdate = 0;
+    [self startPage:self.restoring ? @"Reading code" : @"Creating code" detail:@"Keep TransferMate open until this finishes."];
+    self.bar = [UIProgressView new];
+    self.bar.progressTintColor = blue();
+    [self.stack addArrangedSubview:self.bar];
+    self.status = [self label:@"Opening file…" style:UIFontTextStyleSubheadline];
+    [self button:@"Cancel" primary:NO action:@selector(cancel)];
+    UIApplication.sharedApplication.idleTimerDisabled = YES;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        BOOL scoped = !local && [url startAccessingSecurityScopedResource];
+        NSFileCoordinator *coordinator = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
+        __block NSString *problem = @"Choose a file stored on this iPhone. Cloud-only files must be downloaded first.";
+        __block NSURL *out = nil;
+        [coordinator coordinateReadingItemAtURL:url options:0 error:nil byAccessor:^(NSURL *file) {
+            @autoreleasepool {
+                NSURL *written = nil;
+                problem = [self process:file output:&written];
+                out = written;
+            }
+        }];
+        if (scoped) [url stopAccessingSecurityScopedResource];
+        if (local) [NSFileManager.defaultManager removeItemAtURL:url error:nil];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            UIApplication.sharedApplication.idleTimerDisabled = NO;
+            if (self.cancelled || problem || !out) {
+                [self home];
+                self.input.text = previous;
+                if (!self.cancelled) [self message:@"Couldn’t finish" detail:problem ?: @"Try a different file."];
+                return;
+            }
+            self.result = out;
+            [self finished];
+        });
+    });
+}
+- (void)cancel {
+    self.cancelled = YES;
+    self.status.text = @"Cancelling…";
+}
+static bool progress(void *context, uint64_t done, uint64_t total) {
+    TransferController *controller = (__bridge TransferController *)context;
+    if (controller.cancelled) return false;
+    CFTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    if (now - controller.lastUpdate >= .12) {
+        controller.lastUpdate = now;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            controller.bar.progress = (float)((double)done / total);
+            if (!controller.cancelled)
+                controller.status.text = [NSString stringWithFormat:@"%@ of %@", sizeText(done), sizeText(total)];
+        });
+    }
+    return true;
+}
+- (BOOL)confirmExpansion:(uint64_t)bytes {
+    // Called only on the worker queue. The file stays coordinated until the decision.
+    dispatch_semaphore_t answer = dispatch_semaphore_create(0);
+    __block BOOL allowed = NO;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (self.cancelled) { dispatch_semaphore_signal(answer); return; }
+        NSString *question = [NSString stringWithFormat:@"This short code declares a %@ file. Restore it only if you expect that size.", sizeText(bytes)];
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Large file" message:question preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:^(UIAlertAction *action) {
+            self.cancelled = YES;
+            dispatch_semaphore_signal(answer);
+        }]];
+        [alert addAction:[UIAlertAction actionWithTitle:@"Restore" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+            allowed = YES;
+            dispatch_semaphore_signal(answer);
+        }]];
+        [self presentViewController:alert animated:YES completion:nil];
+    });
+    dispatch_semaphore_wait(answer, DISPATCH_TIME_FOREVER);
+    return allowed;
+}
+- (NSString *)process:(NSURL *)file output:(NSURL * __autoreleasing *)output {
+    NSNumber *regular = nil, *length = nil;
+    [file getResourceValue:&regular forKey:NSURLIsRegularFileKey error:nil];
+    [file getResourceValue:&length forKey:NSURLFileSizeKey error:nil];
+    if (!regular.boolValue || !length) return @"Choose an individual file saved on this iPhone.";
+    NSURL *folder = [workFolder() URLByAppendingPathComponent:@"out" isDirectory:YES];
+    if (![NSFileManager.defaultManager createDirectoryAtURL:folder withIntermediateDirectories:YES attributes:@{NSFileProtectionKey:NSFileProtectionComplete} error:nil])
+        return @"Unable to create a temporary folder.";
+    FILE *source = fopen(file.fileSystemRepresentation, "rb");
+    if (!source) return @"The file could not be opened. Check that it is available offline.";
+    NSString *bad = @"The code is incomplete or damaged. Check the characters and their case, then try again.";
+    NSString *space = @"Unable to read or write the whole file. Check free space and try again.";
+    NSString *name = @"TransferMate.txt";
+    TMInfo info = {0};
+    if (self.restoring) {
+        if (tm_inspect(source, &info) != TM_OK) { fclose(source); return bad; }
+        rewind(source);
+        name = [NSString stringWithUTF8String:info.name];
+        if (!name || ![name.lastPathComponent isEqualToString:name] ||
+            [name rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound) {
+            fclose(source); return @"The code has an invalid filename.";
+        }
+        NSDictionary *storage = [NSFileManager.defaultManager attributesOfFileSystemForPath:folder.path error:nil];
+        uint64_t freeBytes = [storage[NSFileSystemFreeSize] unsignedLongLongValue];
+        if (!freeBytes || info.size > freeBytes || freeBytes - info.size < 16777216) {
+            fclose(source); return @"There isn’t enough free space to restore this file.";
+        }
+        if (info.size > 67108864 && length.unsignedLongLongValue < info.size / 10 &&
+            ![self confirmExpansion:info.size]) { fclose(source); return nil; }
+    }
+    NSURL *result = [folder URLByAppendingPathComponent:name isDirectory:NO];
+    FILE *dest = fopen(result.fileSystemRepresentation, "wbx");
+    if (!dest) { fclose(source); return space; }
+    TMStatus status;
+    if (self.restoring) {
+        uint64_t limit = info.size;
+        status = tm_decode(source, dest, &info, limit, progress, (__bridge void *)self);
+        if (status == TM_OK && (limit != info.size || strcmp(name.UTF8String, info.name))) status = TM_INVALID;
+    } else {
+        status = tm_encode(source, dest, file.lastPathComponent.UTF8String, progress, (__bridge void *)self);
+    }
+    fclose(source);
+    if (fclose(dest)) status = TM_IO;
+    if (status == TM_INVALID) return self.restoring ? bad : @"Rename the file without slashes, colons or control characters and try again.";
+    if (status != TM_OK) return space;
+    *output = result;
+    return nil;
+}
+- (void)finished {
+    NSNumber *length = nil;
+    [self.result getResourceValue:&length forKey:NSURLFileSizeKey error:nil];
+    if (self.restoring) {
+        [self startPage:@"File restored" detail:@"The checksum matches. Save a copy before tapping Done."];
+        [self label:self.result.lastPathComponent style:UIFontTextStyleHeadline];
+        [self label:sizeText(length.unsignedLongLongValue) style:UIFontTextStyleBody];
+        [self button:@"Save to Files" primary:YES action:@selector(save)];
+    } else {
+        NSString *count = [NSNumberFormatter localizedStringFromNumber:length numberStyle:NSNumberFormatterDecimalStyle];
+        NSString *hint = length.unsignedLongLongValue <= 160 ? @"Fits in one standard SMS." : @"Too long for one SMS.";
+        [self startPage:@"Code ready" detail:[NSString stringWithFormat:@"%@ characters. %@ Anyone with the full code can restore the file.", count, hint]];
+        if (length && length.unsignedLongLongValue <= inlineLimit) {
+            self.code = [NSString stringWithContentsOfURL:self.result encoding:NSASCIIStringEncoding error:nil];
+        }
+        if (self.code.length) {
+            UITextView *preview = [UITextView new];
+            preview.editable = NO;
+            preview.font = [UIFont fontWithName:@"Menlo" size:15];
+            preview.textColor = ink();
+            preview.backgroundColor = [blue() colorWithAlphaComponent:.065];
+            preview.layer.cornerRadius = 12;
+            preview.text = self.code.length > 2048 ? [[self.code substringToIndex:2048] stringByAppendingString:@"…"] : self.code;
+            preview.selectable = self.code.length <= 2048;
+            [preview.heightAnchor constraintEqualToConstant:104].active = YES;
+            [self.stack addArrangedSubview:preview];
+            [self button:@"Copy full code" primary:YES action:@selector(copyCode:)];
+            [self button:@"Share text" primary:NO action:@selector(share:)];
+        }
+        [self button:@"Save text to Files" primary:!self.code.length action:@selector(save)];
+        if (self.code.length && self.code.length <= 800) {
+            UIImage *qr = makeQR(self.code);
+            if (qr) {
+                UIView *paper = [UIView new];
+                paper.backgroundColor = UIColor.whiteColor;
+                UIImageView *image = [[UIImageView alloc] initWithImage:qr];
+                image.translatesAutoresizingMaskIntoConstraints = NO;
+                image.layer.magnificationFilter = kCAFilterNearest;
+                image.layer.minificationFilter = kCAFilterNearest;
+                image.isAccessibilityElement = YES;
+                image.accessibilityLabel = @"QR code containing the complete text";
+                [paper addSubview:image];
+                NSLayoutConstraint *width = [image.widthAnchor constraintEqualToConstant:290];
+                width.priority = 999;
+                [NSLayoutConstraint activateConstraints:@[
+                    width, [image.widthAnchor constraintLessThanOrEqualToAnchor:paper.widthAnchor constant:-52],
+                    [image.heightAnchor constraintEqualToAnchor:image.widthAnchor],
+                    [image.topAnchor constraintEqualToAnchor:paper.topAnchor constant:26],
+                    [image.bottomAnchor constraintEqualToAnchor:paper.bottomAnchor constant:-26],
+                    [image.centerXAnchor constraintEqualToAnchor:paper.centerXAnchor]
+                ]];
+                [self.stack addArrangedSubview:paper];
+                [self label:@"Scan with a QR reader and paste the text into TransferMate." style:UIFontTextStyleFootnote];
+            }
+        }
+    }
+    [self button:@"Done" primary:NO action:@selector(home)];
+}
+- (void)copyCode:(UIButton *)sender {
+    [UIPasteboard.generalPasteboard setItems:@[@{@"public.utf8-plain-text":self.code}]
+                                    options:@{UIPasteboardOptionLocalOnly:@YES}];
+    [sender setTitle:@"Copied" forState:UIControlStateNormal];
+}
+- (void)share:(UIButton *)sender {
+    UIActivityViewController *sheet = [[UIActivityViewController alloc] initWithActivityItems:@[self.code] applicationActivities:nil];
+    sheet.popoverPresentationController.sourceView = sender;
+    sheet.popoverPresentationController.sourceRect = sender.bounds;
+    [self presentViewController:sheet animated:YES completion:nil];
+}
+- (void)save {
+    UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc] initWithURL:self.result inMode:UIDocumentPickerModeExportToService];
+    [self presentViewController:picker animated:YES completion:nil];
+}
+@end
+
+@interface AppDelegate : UIResponder <UIApplicationDelegate>
+@property(nonatomic,strong) UIWindow *window;
+@end
+@implementation AppDelegate
+- (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)options {
+    self.window = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
+    self.window.rootViewController = [TransferController new];
+    [self.window makeKeyAndVisible];
+    return YES;
+}
+@end
+
+int main(int argc, char *argv[]) {
+    @autoreleasepool { return UIApplicationMain(argc, argv, nil, NSStringFromClass(AppDelegate.class)); }
+}
