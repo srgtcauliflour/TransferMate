@@ -18,9 +18,9 @@ xcrun --sdk macosx swift Scripts/Icon.swift "$app"
 if codesign -d "$app/TransferMate" 2>/dev/null; then
     codesign --remove-signature "$app/TransferMate"
 fi
-xcrun lipo -verify_arch arm64 "$app/TransferMate"
+xcrun lipo "$app/TransferMate" -verify_arch arm64
 xcrun vtool -show-build "$app/TransferMate" | tee "$root/version.txt"
-grep -Eq 'minos 12\.0($|\.0$)' "$root/version.txt"
+grep -Eq 'minos +12\.0($|\.0$)' "$root/version.txt"
 cd "$root"
 rm -f TransferMate.ipa
 /usr/bin/zip -qr TransferMate.ipa Payload

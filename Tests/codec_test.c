@@ -57,10 +57,13 @@ static void check(const char *name, unsigned blocks, unsigned tail, int mode) {
         rewind(wrapped);
         assert(tm_decode(wrapped, dst, &info, info.size, NULL, NULL) == TM_OK);
         fclose(wrapped);
-        fseek(code, 0, SEEK_END);
-        fputc('A', code);
+        FILE *extra = tmpfile();
         rewind(code);
-        assert(tm_decode(code, dst, &info, info.size, NULL, NULL) == TM_INVALID);
+        while ((c = fgetc(code)) != EOF) fputc(c, extra);
+        fputc('A', extra);
+        rewind(extra);
+        assert(tm_decode(extra, dst, &info, info.size, NULL, NULL) == TM_INVALID);
+        fclose(extra);
     }
     fseek(code, count - 7, SEEK_SET);
     int old = fgetc(code);
@@ -70,7 +73,25 @@ static void check(const char *name, unsigned blocks, unsigned tail, int mode) {
     assert(tm_decode(code, dst, &info, UINT64_MAX, NULL, NULL) == TM_INVALID);
     fclose(src); fclose(code); fclose(dst);
 }
+static void example(void) {
+    FILE *s = tmpfile(), *d = tmpfile();
+    assert(s && d);
+    TMInfo info;
+    const char *text = "TM1.FAloZWxsby50eHQAQmVhbSBtZSB1cCwgU2NvdHR5IQqhzfUUDJqiSbm5xuoBo0Zw";
+    fputs(text, s);
+    rewind(s);
+    assert(tm_decode(s, d, &info, 20, NULL, NULL) == TM_OK);
+    assert(!strcmp(info.name, "hello.txt") && info.size == 20);
+    rewind(d);
+    assert(fread(buf, 1, 20, d) == 20 && !memcmp(buf, "Beam me up, Scotty!\n", 20));
+    fseek(s, 25, SEEK_SET);
+    fputc('A', s);
+    rewind(s);
+    assert(tm_decode(s, d, &info, 20, NULL, NULL) == TM_INVALID);
+    fclose(s); fclose(d);
+}
 int main(void) {
+    example();
     check("empty", 0, 0, 0);
     check("x", 0, 1, 0);
     check("note.txt", 0, 63, 2);
