@@ -4,6 +4,7 @@
 #include <zlib.h>
 #ifdef __APPLE__
 #include <CommonCrypto/CommonDigest.h>
+#include <compression.h>
 typedef CC_SHA256_CTX Hash;
 #define initHash CC_SHA256_Init
 #define updateHash CC_SHA256_Update
@@ -22,12 +23,15 @@ typedef unsigned char ByteValue;
 typedef struct {
     FILE *file;
     unsigned bits, count;
+    bool compact;
     ByteValue buf[32768];
     size_t pos, length;
 } TextStream;
 
-static const char alphabet[] =
-    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+// 85 single-septet GSM characters. Disable smart punctuation in the UI.
+static const char digits[] =
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!\"#$%&'()*+,-./:;<=>?@_";
+_Static_assert(sizeof digits == 86, "Check TM2 digit table");
 
 static bool flushText(TextStream *s) {
     size_t n = s->pos;
@@ -40,14 +44,24 @@ static inline bool emit(TextStream *s, int c) {
     return s->pos < sizeof s->buf || flushText(s);
 }
 
+static bool emitGroup(TextStream *s) {
+    if (!s->count) return true;
+    uint32_t value = s->bits << ((4 - s->count) * 8);
+    ByteValue chars[5];
+    for (int i = 4; i >= 0; --i) {
+        chars[i] = digits[value % 85];
+        value /= 85;
+    }
+    for (unsigned i = 0; i <= s->count; ++i)
+        if (!emit(s, chars[i])) return false;
+    s->bits = s->count = 0;
+    return true;
+}
+
 static bool encodeBytes(TextStream *s, const ByteValue *p, size_t n) {
     while (n--) {
         s->bits = (s->bits << 8) | *p++;
-        s->count += 8;
-        while (s->count >= 6) {
-            s->count -= 6;
-            if (!emit(s, alphabet[(s->bits >> s->count) & 63])) return false;
-        }
+        if (++s->count == 4 && !emitGroup(s)) return false;
     }
     return true;
 }
@@ -73,7 +87,49 @@ static int nextChar(TextStream *s) {
     }
 }
 
+static int digit85(int c) {
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if (c >= '0' && c <= '9') return c - '0' + 52;
+    if (c >= '!' && c <= '/') return c - '!' + 62;
+    if (c >= ':' && c <= '@') return c - ':' + 77;
+    return c == '_' ? 84 : -1;
+}
+
+static bool readGroup(TextStream *s) {
+    uint64_t x = 0;
+    unsigned used = 0;
+    for (; used < 5; ++used) {
+        int c = nextChar(s);
+        if (c == EOF) break;
+        int d = digit85(c);
+        if (d < 0) return false;
+        x = x * 85 + (unsigned)d;
+    }
+    if (used < 2) return false;
+    uint64_t prefix = x, scale = 1;
+    for (unsigned i = used; i < 5; ++i) {
+        x = x * 85 + 84;
+        scale *= 85;
+    }
+    if (x > UINT32_MAX) return false;
+    unsigned shift = 8 * (5 - used);
+    if (((x >> shift) << shift) / scale != prefix) return false;
+    s->bits = (unsigned)x;
+    s->count = used - 1;
+    return true;
+}
+
 static bool decodeBytes(TextStream *s, ByteValue *p, size_t n) {
+    if (s->compact) {
+        while (n--) {
+            if (!s->count && !readGroup(s)) return false;
+            *p++ = (ByteValue)(s->bits >> 24);
+            s->bits <<= 8;
+            --s->count;
+        }
+        return true;
+    }
     while (n--) {
         while (s->count < 8) {
             int c = nextChar(s);
@@ -116,8 +172,11 @@ static bool header(TextStream *s, TMInfo *info) {
     int c = nextChar(s);
     if (c == 0xEF && nextChar(s) == 0xBB && nextChar(s) == 0xBF) c = nextChar(s);
     uint64_t n;
-    if (c != 'T' || nextChar(s) != 'M' || nextChar(s) != '1' || nextChar(s) != '.' ||
-        !decodeInt(s, &info->size) || !decodeInt(s, &n) || !n || n >= sizeof info->name ||
+    if (c != 'T' || nextChar(s) != 'M') return false;
+    int version = nextChar(s);
+    if ((version != '1' && version != '2') || nextChar(s) != '.') return false;
+    s->compact = version == '2';
+    if (!decodeInt(s, &info->size) || !decodeInt(s, &n) || !n || n >= sizeof info->name ||
         !decodeBytes(s, (ByteValue *)info->name, n)) return false;
     info->name[n] = 0;
     return strlen(info->name) == n && validName(info->name);
@@ -136,7 +195,7 @@ static void startHash(Hash *hash, const char *name, uint64_t size) {
     updateHash(hash, name, (unsigned)strlen(name) + 1);
 }
 
-typedef struct { ByteValue current[BLOCK], previous[BLOCK], packed[BLOCK]; } Work;
+typedef struct { ByteValue current[BLOCK + 1], previous[BLOCK], packed[BLOCK]; } Work;
 
 static TMStatus writeBlocks(FILE *input, TextStream *s, const char *name, Work *w,
                             TMProgress tick, void *ctx) {
@@ -146,7 +205,7 @@ static TMStatus writeBlocks(FILE *input, TextStream *s, const char *name, Work *
     uint64_t total = (uint64_t)end;
     Hash hash;
     startHash(&hash, name, total);
-    if (fputs("TM1.", s->file) == EOF || !encodeInt(s, total) ||
+    if (fputs("TM2.", s->file) == EOF || !encodeInt(s, total) ||
         !encodeInt(s, strlen(name)) ||
         !encodeBytes(s, (const ByteValue *)name, strlen(name))) return TM_IO;
     uint64_t repeats = 0;
@@ -165,7 +224,18 @@ static TMStatus writeBlocks(FILE *input, TextStream *s, const char *name, Work *
             } else {
                 uLongf len = n;
                 int z = compress2(w->packed, &len, w->current, n, Z_DEFAULT_COMPRESSION);
-                if (z == Z_OK && len + 2 < n) {
+                // Skip expensive compression for near-random or very small data.
+                // The previous block is no longer needed after the equality test.
+                size_t lzma = 0;
+#ifdef __APPLE__
+                if (n >= 256 && z == Z_OK && len < n - n/100)
+                    lzma = compression_encode_buffer(w->previous, len, w->current, n,
+                                                     NULL, COMPRESSION_LZMA);
+#endif
+                if (lzma && lzma + 1 < len) {
+                    if (!encodeInt(s, 3) || !encodeInt(s, lzma) ||
+                        !encodeBytes(s, w->previous, lzma)) return TM_IO;
+                } else if (z == Z_OK && len + 2 < n) {
                     if (!encodeInt(s, len + 3) || !encodeBytes(s, w->packed, len)) return TM_IO;
                 } else if (!encodeInt(s, 0) || !encodeBytes(s, w->current, n)) return TM_IO;
             }
@@ -178,7 +248,7 @@ static TMStatus writeBlocks(FILE *input, TextStream *s, const char *name, Work *
     ByteValue digest[32];
     endHash(digest, &hash);
     if (!encodeBytes(s, digest, CHECK)) return TM_IO;
-    if (s->count && !emit(s, alphabet[(s->bits << (6-s->count)) & 63])) return TM_IO;
+    if (!emitGroup(s)) return TM_IO;
     return flushText(s) && !fflush(s->file) ? TM_OK : TM_IO;
 }
 
@@ -217,6 +287,16 @@ static TMStatus readBlocks(TextStream *s, FILE *output, TMInfo *info,
                 ByteValue value;
                 if (!decodeBytes(s, &value, 1)) return TM_INVALID;
                 memset(w->current, value, n);
+            } else if (tag == 3) {
+#ifdef __APPLE__
+                uint64_t len;
+                if (!s->compact || !decodeInt(s, &len) || !len || len >= n ||
+                    !decodeBytes(s, w->packed, len)) return TM_INVALID;
+                if (compression_decode_buffer(w->current, n + 1, w->packed, len,
+                                              NULL, COMPRESSION_LZMA) != n) return TM_INVALID;
+#else
+                return TM_INVALID;
+#endif
             } else {
                 if (tag - 3 >= n || !decodeBytes(s, w->packed, tag - 3)) return TM_INVALID;
                 z_stream z = {0};
@@ -238,7 +318,7 @@ static TMStatus readBlocks(TextStream *s, FILE *output, TMInfo *info,
     ByteValue digest[32], expected[CHECK];
     endHash(digest, &hash);
     if (!decodeBytes(s, expected, CHECK) || memcmp(expected, digest, CHECK) ||
-        (s->bits & ((1u << s->count) - 1)) || nextChar(s) != EOF) return TM_INVALID;
+        (s->compact ? s->count : (s->bits & ((1u << s->count) - 1))) || nextChar(s) != EOF) return TM_INVALID;
     return fflush(output) ? TM_IO : TM_OK;
 }
 

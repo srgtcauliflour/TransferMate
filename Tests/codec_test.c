@@ -90,7 +90,23 @@ static void example(void) {
     assert(tm_decode(s, d, &info, 20, NULL, NULL) == TM_INVALID);
     fclose(s); fclose(d);
 }
+static void short_inputs(void) {
+    for (size_t n = 0; n <= 260; ++n) {
+        FILE *s = tmpfile(), *d = tmpfile(), *o = tmpfile();
+        assert(s && d && o);
+        for (size_t i = 0; i < n; ++i) fputc((int)((i + n) & 255), s);
+        assert(tm_encode(s, d, "f", NULL, NULL) == TM_OK);
+        rewind(d);
+        TMInfo info;
+        assert(tm_decode(d, o, &info, n, NULL, NULL) == TM_OK);
+        assert(info.size == n && (size_t)ftell(o) == n);
+        rewind(o);
+        for (size_t i = 0; i < n; ++i) assert(fgetc(o) == (int)((i+n)&255));
+        fclose(s); fclose(d); fclose(o);
+    }
+}
 int main(void) {
+    short_inputs();
     example();
     check("empty", 0, 0, 0);
     check("x", 0, 1, 0);

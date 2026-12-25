@@ -7,7 +7,7 @@ permissions:
   contents: read
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 15
     env:
       DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
@@ -19,7 +19,7 @@ jobs:
         run: |
           xcodebuild -version
           mkdir -p build
-          xcrun clang -ICodec -Wall -Wextra -O2 -fsanitize=address,undefined Tests/codec_test.c Codec/TMCodec.c -lz -o build/tests
+          xcrun clang -ICodec -Wall -Wextra -O2 -fsanitize=address,undefined Tests/codec_test.c Codec/TMCodec.c -lz -lcompression -o build/tests
           build/tests
       - name: Compile and validate unsigned arm64 IPA
         run: bash Scripts/build.sh

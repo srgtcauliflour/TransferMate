@@ -13,6 +13,7 @@
     <key>CFBundleVersion</key><string>1</string>
     <key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
     <key>UIDeviceFamily</key><array><integer>1</integer></array>
+    <key>NSCameraUsageDescription</key><string>Scan a TransferMate QR code to restore its file on this iPhone.</string>
     <key>MinimumOSVersion</key><string>12.0</string>
     <key>UIRequiredDeviceCapabilities</key><array><string>arm64</string></array>
     <key>UILaunchStoryboardName</key><string>Launch</string>

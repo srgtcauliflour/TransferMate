@@ -1,6 +1,8 @@
 #import <UIKit/UIKit.h>
 #import <CoreImage/CoreImage.h>
 #import "TMCodec.h"
+#import "Scanner.h"
+#import <AVFoundation/AVFoundation.h>
 
 static const NSUInteger inlineLimit = 256 * 1024;
 static NSString *sizeText(uint64_t bytes) {
@@ -167,6 +169,7 @@ static UIImage *makeQR(NSString *code) {
     [self label:@"Paste or type the code below." style:UIFontTextStyleSubheadline];
     [self.stack addArrangedSubview:self.input];
     [self button:@"Restore from code" primary:YES action:@selector(pasted)];
+    [self button:@"Scan QR code" primary:NO action:@selector(scan)];
     [self button:@"Open a text file" primary:NO action:@selector(choose:)];
 }
 - (void)message:(NSString *)title detail:(NSString *)detail {
@@ -178,6 +181,36 @@ static UIImage *makeQR(NSString *code) {
     if (view.text.length - range.length + text.length <= inlineLimit) return YES;
     [self message:@"Use a text file" detail:@"For long codes, save the entire code as plain text and tap Open a text file."];
     return NO;
+}
+- (void)scan {
+    [self.view endEditing:YES];
+    AVAuthorizationStatus status = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo];
+    if (status == AVAuthorizationStatusNotDetermined) {
+        [AVCaptureDevice requestAccessForMediaType:AVMediaTypeVideo completionHandler:^(BOOL granted) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (granted) [self showScanner];
+                else [self cameraDenied];
+            });
+        }];
+    } else if (status == AVAuthorizationStatusAuthorized) {
+        [self showScanner];
+    } else {
+        [self cameraDenied];
+    }
+}
+- (void)cameraDenied {
+    [self message:@"Camera access is off" detail:@"Allow camera access for TransferMate in iPhone Settings to scan. You can still enter a code or open a text file."];
+}
+- (void)showScanner {
+    Scanner *scanner = [Scanner new];
+    scanner.modalPresentationStyle = UIModalPresentationFullScreen;
+    __weak TransferController *weakSelf = self;
+    scanner.onCode = ^(NSString *code) {
+        TransferController *controller = weakSelf;
+        controller.input.text = code;
+        [controller pasted];
+    };
+    [self presentViewController:scanner animated:YES completion:nil];
 }
 - (void)choose:(UIButton *)button {
     self.restoring = button.tag != 1;
@@ -380,7 +413,7 @@ static bool progress(void *context, uint64_t done, uint64_t total) {
                     [image.centerXAnchor constraintEqualToAnchor:paper.centerXAnchor]
                 ]];
                 [self.stack addArrangedSubview:paper];
-                [self label:@"Scan with a QR reader and paste the text into TransferMate." style:UIFontTextStyleFootnote];
+                [self label:@"On the other iPhone, tap Scan QR code in TransferMate." style:UIFontTextStyleFootnote];
             }
         }
     }

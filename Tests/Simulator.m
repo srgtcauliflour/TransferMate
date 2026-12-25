@@ -39,7 +39,7 @@
         vc.restoring = NO;
         [vc prepare:file local:YES];
     } else if (vc.result && !vc.restoring) {
-        NSString *answer = [vc.code isEqualToString:sample] && makeQR(vc.code) ? @"PASS" : @"Encode failed";
+        NSString *answer = [vc.code isEqualToString:@"TM2.Glgm#i+BChlk*/MVc,yhKj-6Tl\"X.ya'G\"(lk;CZ0AbVkEEb:976(\"lAs\"LG"] && makeQR(vc.code) ? @"PASS" : @"Encode failed";
         [answer writeToFile:report atomically:YES encoding:NSUTF8StringEncoding error:nil];
         return;
     }
