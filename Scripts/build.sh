@@ -1,14 +1,16 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+source Scripts/sources.sh
 root="$PWD/build"
 app="$root/Payload/TransferMate.app"
 rm -rf "$root/Payload"
 mkdir -p "$app"
+python3 Scripts/dependencies.py bundle "$app/Glyph.js"
 sdk=$(xcrun --sdk iphoneos --show-sdk-path)
 xcrun --sdk iphoneos clang -isysroot "$sdk" -target arm64-apple-ios12.0 \
     -fobjc-arc -fmodules -Os -Wall -Wno-deprecated-declarations -ICodec \
-    App/Main.m App/Scanner.m Codec/TMCodec.c -framework AVFoundation -framework UIKit -framework Foundation \
+    App/Main.m "${ios[@]}" "${codec[@]}" -framework AVFoundation -framework UIKit -framework Foundation \
     -framework CoreImage -framework QuartzCore -lz -lcompression -o "$app/TransferMate"
 cp App/Info.plist "$app/Info.plist"
 plutil -lint "$app/Info.plist"

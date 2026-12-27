@@ -333,3 +333,51 @@ TMStatus tm_decode(FILE *source, FILE *output, TMInfo *info, uint64_t limit,
     free(w);
     return ferror(source) ? TM_IO : result;
 }
+
+// The TG1 header is "TG1" plus a format byte (0 = TM2, 1 = TC1).
+// TC1 adds the eight original size digits. The remaining bytes are the
+// verified TM2 binary stream, with no changes to its metadata or digest.
+size_t glyph_size(size_t codeLength, bool tc1) {
+    size_t prefix = tc1 ? 17 : 4;
+    if (codeLength <= prefix || codeLength > 2 * GLYPH_MAX) return 0;
+    size_t digitCount = codeLength - prefix;
+    if (digitCount % 5 == 1) return 0;
+    size_t size = (tc1 ? 12 : 4) + digitCount * 4 / 5;
+    return size <= GLYPH_MAX ? size : 0;
+}
+
+static bool hexSize(const uint8_t *p) {
+    for (int i = 0; i < 8; ++i)
+        if (!(p[i] >= '0' && p[i] <= '9') && !(p[i] >= 'a' && p[i] <= 'f')) return false;
+    return true;
+}
+
+TMStatus glyph_pack(FILE *code, uint8_t *out, size_t size) {
+    if (size <= 4 || size > GLYPH_MAX) return TM_LIMIT;
+    uint8_t prefix[17];
+    if (fread(prefix, 1, 4, code) != 4) return TM_INVALID;
+    bool tc = !memcmp(prefix,"TC1.",4);
+    memcpy(out,"TG1",3);
+    out[3] = tc;
+    if (tc) {
+        if (size <= 12 || fread(prefix+4,1,13,code) != 13 ||
+            !hexSize(prefix+4) || memcmp(prefix+12,".TM2.",5)) return TM_INVALID;
+        memcpy(out+4,prefix+4,8);
+    } else if (memcmp(prefix,"TM2.",4)) return TM_INVALID;
+    TextStream s = { .file = code, .compact = true };
+    size_t headerSize = tc ? 12 : 4;
+    return decodeBytes(&s,out+headerSize,size-headerSize) && !s.count &&
+           nextChar(&s)==EOF && !ferror(code) ? TM_OK : TM_INVALID;
+}
+
+TMStatus glyph_unpack(const uint8_t *p, size_t size, FILE *code) {
+    if (size <= 4 || size > GLYPH_MAX || memcmp(p,"TG1",3) || p[3]>1) return TM_INVALID;
+    size_t headerSize = p[3] ? 12 : 4;
+    if (p[3]) {
+        if (size <= headerSize || !hexSize(p+4)) return TM_INVALID;
+        if (fprintf(code,"TC1.%.8s.",(const char *)(p+4)) != 13) return TM_IO;
+    }
+    TextStream s = { .file = code };
+    return fputs("TM2.",code)!=EOF && encodeBytes(&s,p+headerSize,size-headerSize) &&
+           emitGroup(&s) && flushText(&s) && !fflush(code) ? TM_OK : TM_IO;
+}

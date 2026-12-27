@@ -1,6 +1,7 @@
 #import <UIKit/UIKit.h>
 #import <CoreImage/CoreImage.h>
-#import "TMCodec.h"
+#import "Transfer.h"
+#import "Glyph.h"
 #import "Scanner.h"
 #import <AVFoundation/AVFoundation.h>
 
@@ -51,6 +52,8 @@ static UIImage *makeQR(NSString *code) {
 @property(nonatomic,strong) NSURL *result;
 @property(nonatomic,copy) NSString *code;
 @property(nonatomic) BOOL restoring;
+@property(nonatomic) BOOL useCore;
+@property(nonatomic) NSUInteger payloadSize;
 @property(atomic) BOOL cancelled;
 @property(nonatomic) CFTimeInterval lastUpdate;
 @end
@@ -139,12 +142,18 @@ static UIImage *makeQR(NSString *code) {
     cleanUp();
     self.code = nil;
     self.result = nil;
-    [self startPage:@"TransferMate" detail:@"Turn a file into text or rebuild it from the complete code. Everything stays offline."];
-    [self label:@"File to text" style:UIFontTextStyleTitle2];
-    UIButton *open = [self button:@"Choose a file" primary:YES action:@selector(choose:)];
+    self.useCore = NO;
+    self.payloadSize = 0;
+    [self startPage:@"TransferMate" detail:@"Send a file using text or a visual code. Both phones can stay offline."];
+    [self label:@"Send a file" style:UIFontTextStyleTitle2];
+    UIButton *open = [self button:@"Choose file for TransferMate 0.2+" primary:YES action:@selector(choose:)];
     open.tag = 1;
-    [self.stack setCustomSpacing:32 afterView:open];
-    [self label:@"Text to file" style:UIFontTextStyleTitle2];
+    UIButton *legacy = [self button:@"Choose file for older versions" primary:NO action:@selector(choose:)];
+    legacy.tag = 2;
+    [self.stack setCustomSpacing:24 afterView:legacy];
+    [self label:@"Receive a file" style:UIFontTextStyleTitle2];
+    [self button:@"Scan QR or CauliGlyph" primary:YES action:@selector(scan)];
+    [self button:@"Open a text file" primary:NO action:@selector(choose:)];
     self.input = [UITextView new];
     self.input.delegate = self;
     self.input.font = [UIFont monospacedDigitSystemFontOfSize:16 weight:UIFontWeightRegular];
@@ -168,9 +177,7 @@ static UIImage *makeQR(NSString *code) {
     self.input.inputAccessoryView = toolbar;
     [self label:@"Paste or type the code below." style:UIFontTextStyleSubheadline];
     [self.stack addArrangedSubview:self.input];
-    [self button:@"Restore from code" primary:YES action:@selector(pasted)];
-    [self button:@"Scan QR code" primary:NO action:@selector(scan)];
-    [self button:@"Open a text file" primary:NO action:@selector(choose:)];
+    [self button:@"Restore from code" primary:NO action:@selector(pasted)];
 }
 - (void)message:(NSString *)title detail:(NSString *)detail {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:title message:detail preferredStyle:UIAlertControllerStyleAlert];
@@ -210,10 +217,40 @@ static UIImage *makeQR(NSString *code) {
         controller.input.text = code;
         [controller pasted];
     };
+    scanner.onGlyph = ^(NSData *payload) { [weakSelf restoreGlyph:payload]; };
     [self presentViewController:scanner animated:YES completion:nil];
 }
+- (void)restoreGlyph:(NSData *)payload {
+    self.restoring = YES;
+    NSURL *url = [workFolder() URLByAppendingPathComponent:@"received.txt"];
+    [self startPage:@"Checking frames" detail:@"Rebuilding the code on this iPhone…"];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0), ^{
+        [NSFileManager.defaultManager createDirectoryAtURL:workFolder() withIntermediateDirectories:YES
+            attributes:@{NSFileProtectionKey:NSFileProtectionComplete} error:nil];
+        FILE *file = fopen(url.fileSystemRepresentation,"wbx");
+        TMStatus status = file ? glyph_unpack(payload.bytes,payload.length,file) : TM_IO;
+        if (file && fclose(file)) status = TM_IO;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (status != TM_OK) {
+                [self home];
+                [self message:@"Couldn’t restore CauliGlyph" detail:status == TM_INVALID ?
+                    @"This is not a TransferMate file." : @"Check storage and try again."];
+            } else {
+                [self prepare:url local:YES];
+            }
+        });
+    });
+}
+- (void)playGlyph {
+    GlyphPlayer *player = [GlyphPlayer new];
+    player.codeURL = self.result;
+    player.payloadSize = self.payloadSize;
+    player.modalPresentationStyle = UIModalPresentationFullScreen;
+    [self presentViewController:player animated:YES completion:nil];
+}
 - (void)choose:(UIButton *)button {
-    self.restoring = button.tag != 1;
+    self.useCore = button.tag == 1;
+    self.restoring = button.tag == 0;
     UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc] initWithDocumentTypes:@[@"public.data"] inMode:UIDocumentPickerModeOpen];
     picker.delegate = self;
     [self presentViewController:picker animated:YES completion:nil];
@@ -281,6 +318,7 @@ static UIImage *makeQR(NSString *code) {
 static bool progress(void *context, uint64_t done, uint64_t total) {
     TransferController *controller = (__bridge TransferController *)context;
     if (controller.cancelled) return false;
+    if (!total) return true;
     CFTimeInterval now = NSProcessInfo.processInfo.systemUptime;
     if (now - controller.lastUpdate >= .12) {
         controller.lastUpdate = now;
@@ -328,7 +366,7 @@ static bool progress(void *context, uint64_t done, uint64_t total) {
     NSString *name = @"TransferMate.txt";
     TMInfo info = {0};
     if (self.restoring) {
-        if (tm_inspect(source, &info) != TM_OK) { fclose(source); return bad; }
+        if (cc_tm_inspect(source, &info) != TM_OK) { fclose(source); return bad; }
         rewind(source);
         name = [NSString stringWithUTF8String:info.name];
         if (!name || ![name.lastPathComponent isEqualToString:name] ||
@@ -349,14 +387,14 @@ static bool progress(void *context, uint64_t done, uint64_t total) {
     TMStatus status;
     if (self.restoring) {
         uint64_t limit = info.size;
-        status = tm_decode(source, dest, &info, limit, progress, (__bridge void *)self);
+        status = transfer_decode(source, dest, &info, limit, progress, (__bridge void *)self);
         if (status == TM_OK && (limit != info.size || strcmp(name.UTF8String, info.name))) status = TM_INVALID;
     } else {
-        status = tm_encode(source, dest, file.lastPathComponent.UTF8String, progress, (__bridge void *)self);
+        status = transfer_encode(source, dest, file.lastPathComponent.UTF8String, self.useCore, progress, (__bridge void *)self);
     }
     fclose(source);
     if (fclose(dest)) status = TM_IO;
-    if (status == TM_INVALID) return self.restoring ? bad : @"Rename the file without slashes, colons or control characters and try again.";
+    if (status == TM_INVALID || status == TM_LIMIT) return self.restoring ? bad : @"Rename the file without slashes, colons or control characters and try again.";
     if (status != TM_OK) return space;
     *output = result;
     return nil;
@@ -373,6 +411,20 @@ static bool progress(void *context, uint64_t done, uint64_t total) {
         NSString *count = [NSNumberFormatter localizedStringFromNumber:length numberStyle:NSNumberFormatterDecimalStyle];
         NSString *hint = length.unsignedLongLongValue <= 160 ? @"Fits in one standard SMS." : @"Too long for one SMS.";
         [self startPage:@"Code ready" detail:[NSString stringWithFormat:@"%@ characters. %@ Anyone with the full code can restore the file.", count, hint]];
+        FILE *check = fopen(self.result.fileSystemRepresentation,"rb");
+        char prefix[4] = {0};
+        BOOL tc1 = check && fread(prefix,1,4,check)==4 && !memcmp(prefix,"TC1.",4);
+        if (check) fclose(check);
+        if (tc1) [self label:@"CauliCore shortened this code. Use TransferMate 0.2 or later to restore it." style:UIFontTextStyleSubheadline];
+        self.payloadSize = glyph_size(length.unsignedIntegerValue,tc1);
+        if (self.payloadSize && self.useCore) {
+            NSUInteger frames = (self.payloadSize+2259)/2260;
+            NSString *title = frames == 1 ? @"Show CauliGlyph" :
+                [NSString stringWithFormat:@"Show CauliGlyph · %lu frames",(unsigned long)frames];
+            [self button:title primary:YES action:@selector(playGlyph)];
+        } else if (self.useCore) {
+            [self label:@"This code exceeds the 16 MiB optical limit. Save the text file instead." style:UIFontTextStyleSubheadline];
+        }
         if (length && length.unsignedLongLongValue <= inlineLimit) {
             self.code = [NSString stringWithContentsOfURL:self.result encoding:NSASCIIStringEncoding error:nil];
         }
@@ -413,7 +465,7 @@ static bool progress(void *context, uint64_t done, uint64_t total) {
                     [image.centerXAnchor constraintEqualToAnchor:paper.centerXAnchor]
                 ]];
                 [self.stack addArrangedSubview:paper];
-                [self label:@"On the other iPhone, tap Scan QR code in TransferMate." style:UIFontTextStyleFootnote];
+                [self label:@"On the other iPhone, tap Scan QR or CauliGlyph in TransferMate." style:UIFontTextStyleFootnote];
             }
         }
     }

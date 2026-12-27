@@ -1,6 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+source Scripts/sources.sh
 device=$(xcrun simctl list devices available -j | python3 -c '
 import sys,json
 items=json.load(sys.stdin)["devices"]
@@ -9,13 +10,14 @@ xcrun simctl boot "$device" || xcrun simctl list devices | grep "$device.*Booted
 trap 'xcrun simctl shutdown "$device" || true' EXIT
 app="$PWD/build/Simulator.app"
 mkdir -p "$app"
+python3 Scripts/dependencies.py bundle "$app/Glyph.js"
 cp App/Info.plist "$app/Info.plist"
 plutil -replace CFBundleSupportedPlatforms.0 -string iPhoneSimulator "$app/Info.plist"
 cp -R build/Payload/TransferMate.app/Launch.storyboardc "$app/"
 sdk=$(xcrun --sdk iphonesimulator --show-sdk-path)
 xcrun --sdk iphonesimulator clang -isysroot "$sdk" -target "$(uname -m)-apple-ios15.0-simulator" \
   -fobjc-arc -fmodules -O1 -Wno-deprecated-declarations -ICodec \
-  Tests/Simulator.m App/Scanner.m Codec/TMCodec.c -framework AVFoundation -framework UIKit -framework Foundation \
+  Tests/Simulator.m "${ios[@]}" "${codec[@]}" -framework AVFoundation -framework UIKit -framework Foundation \
   -framework CoreImage -framework QuartzCore -lz -lcompression -o "$app/TransferMate"
 codesign -s - -f "$app"
 xcrun simctl bootstatus "$device" -b

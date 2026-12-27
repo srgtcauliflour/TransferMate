@@ -15,4 +15,9 @@ TMStatus tm_encode(FILE *source, FILE *output, const char *filename,
 TMStatus tm_inspect(FILE *source, TMInfo *info);
 TMStatus tm_decode(FILE *source, FILE *output, TMInfo *info, uint64_t limit,
                    TMProgress progress, void *context);
+// TG1 carries the selected binary body without Base85 expansion.
+#define GLYPH_MAX (16u * 1024u * 1024u + 48u)
+size_t glyph_size(size_t codeLength, bool tc1);
+TMStatus glyph_pack(FILE *code, uint8_t *out, size_t size);
+TMStatus glyph_unpack(const uint8_t *payload, size_t size, FILE *code);
 #endif

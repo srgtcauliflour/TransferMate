@@ -19,6 +19,60 @@
         [self waitFor:vc sample:sample attempts:300];
     });
 }
++ (NSData *)receiveImage:(UIImage *)image reader:(Glyph *)reader {
+    if (!image) return nil;
+    CGImageRef cg = image.CGImage;
+    NSData *data = CFBridgingRelease(CGDataProviderCopyData(CGImageGetDataProvider(cg)));
+    return [reader readRGBA:data width:CGImageGetWidth(cg) height:CGImageGetHeight(cg)];
+}
++ (NSString *)integration:(TransferController *)vc directory:(NSString *)documents {
+    for (int trial=0; trial<2; trial++) {
+        @autoreleasepool {
+            [vc home];
+            vc.useCore = YES;
+            vc.restoring = NO;
+            NSURL *file = [NSURL fileURLWithPath:[documents stringByAppendingPathComponent:@"demo.bin"]];
+            NSMutableData *input = [NSMutableData dataWithLength:trial ? 9001 : 131072];
+            uint32_t seed=13;
+            for (NSUInteger i=0;i<input.length;i++) {
+                seed ^= seed<<13; seed ^= seed>>17; seed ^= seed<<5;
+                ((uint8_t *)input.mutableBytes)[i] = trial ? (uint8_t)seed : (uint8_t)i;
+            }
+            if (![input writeToURL:file atomically:YES]) return @"Test input failed";
+            NSURL *url = nil;
+            NSString *err = [vc process:file output:&url];
+            if (err || !url) return err ?: @"No code";
+            vc.result = url;
+            [vc finished];
+            if (![vc.code hasPrefix:trial ? @"TM2." : @"TC1."]) return @"Wrong code selection";
+            NSMutableData *packet = [NSMutableData dataWithLength:vc.payloadSize];
+            FILE *text = fopen(url.fileSystemRepresentation,"rb");
+            if (!text || glyph_pack(text,packet.mutableBytes,packet.length)!=TM_OK) return @"Packing failed";
+            fclose(text);
+            Glyph *sender = [Glyph new], *reader = [Glyph new];
+            if (!reader || ![sender start:packet] || sender.count!=(trial ? 4 : 1)) return @"JS start failed";
+            NSData *restored = nil;
+            for (NSUInteger n=sender.count;n>0;n--) {
+                UIImage *frame = [sender frame:n-1];
+                restored = [self receiveImage:frame reader:reader];
+                if (n>1 && (restored || !reader.received || [self receiveImage:frame reader:reader]))
+                    return @"Duplicate or incomplete frame failed";
+            }
+            if (![packet isEqual:restored]) return @"CC1 reconstruction failed";
+            [vc home];
+            NSURL *code = [NSURL fileURLWithPath:[documents stringByAppendingPathComponent:@"incoming.txt"]];
+            FILE *incoming = fopen(code.fileSystemRepresentation,"wb");
+            if (!incoming || glyph_unpack(restored.bytes,restored.length,incoming)!=TM_OK || fclose(incoming))
+                return @"TG1 unwrap failed";
+            vc.restoring = YES;
+            NSURL *original = nil;
+            err = [vc process:code output:&original];
+            if (err || ![original.lastPathComponent isEqual:@"demo.bin"] ||
+                ![input isEqual:[NSData dataWithContentsOfURL:original]]) return err ?: @"Wrong output";
+        }
+    }
+    return @"PASS";
+}
 + (void)waitFor:(TransferController *)vc sample:(NSString *)sample attempts:(int)n {
     NSFileManager *fm = NSFileManager.defaultManager;
     NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
@@ -39,7 +93,7 @@
         vc.restoring = NO;
         [vc prepare:file local:YES];
     } else if (vc.result && !vc.restoring) {
-        NSString *answer = [vc.code isEqualToString:@"TM2.Glgm#i+BChlk*/MVc,yhKj-6Tl\"X.ya'G\"(lk;CZ0AbVkEEb:976(\"lAs\"LG"] && makeQR(vc.code) ? @"PASS" : @"Encode failed";
+        NSString *answer = [vc.code isEqualToString:@"TM2.Glgm#i+BChlk*/MVc,yhKj-6Tl\"X.ya'G\"(lk;CZ0AbVkEEb:976(\"lAs\"LG"] && makeQR(vc.code) ? [self integration:vc directory:documents] : @"Encode failed";
         [answer writeToFile:report atomically:YES encoding:NSUTF8StringEncoding error:nil];
         return;
     }

@@ -8,21 +8,20 @@ permissions:
 jobs:
   build:
     runs-on: macos-15-intel
-    timeout-minutes: 15
+    timeout-minutes: 20
     env:
       DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Check round trips, cancellation and damaged input
-        run: |
-          xcodebuild -version
-          mkdir -p build
-          xcrun clang -ICodec -Wall -Wextra -O2 -fsanitize=address,undefined Tests/codec_test.c Codec/TMCodec.c -lz -lcompression -o build/tests
-          build/tests
+      - name: Test legacy codes, CauliCore selection and CauliGlyph recovery
+        run: bash Scripts/test.sh
       - name: Compile and validate unsigned arm64 IPA
         run: bash Scripts/build.sh
+      - name: Exercise the integrated app in the iPhone simulator
+        timeout-minutes: 10
+        run: bash Scripts/smoke.sh
       - uses: actions/upload-artifact@v6
         with:
           name: TransferMate-unsigned
@@ -30,6 +29,3 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 30
-      - name: Restore, re-encode and render QR in iPhone simulator
-        timeout-minutes: 6
-        run: bash Scripts/smoke.sh
