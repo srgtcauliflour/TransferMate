@@ -47,7 +47,7 @@ The updater fetches the chosen Git revision, stages all required source bytes be
 
 [GitHub Actions](https://github.com/srgtcauliflour/TransferMate/actions/workflows/ipa.yml) checks pinned files, tests the codecs, builds the unsigned arm64 IPA and runs the app in an iPhone simulator before publishing TransferMate-unsigned. Manual runs let you choose the Apple silicon or Intel Mac pool. Both target the same iPhone architecture. Extract the artifact ZIP once and sign the IPA with your own signing tool and profile. The device build targets iOS 12.0. Simulator coverage uses a newer iOS runtime.
 
-On a Mac with Xcode 16.4, Python 3 and Node 20 or later, run the following commands.
+On a Mac with Xcode 16.4 or 26.6, Python 3 and Node 20 or later, run the following commands.
 
 ~~~sh
 bash Scripts/test.sh

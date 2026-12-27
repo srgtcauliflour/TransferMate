@@ -5,7 +5,7 @@ source Scripts/sources.sh
 device=$(xcrun simctl list devices available -j | python3 -c '
 import sys,json
 items=json.load(sys.stdin)["devices"]
-print(next(d["udid"] for k in sorted(items,reverse=True) if "iOS-18" in k or "iOS-17" in k for d in items[k] if d["name"].startswith("iPhone")))')
+print(next(d["udid"] for k in sorted(items,reverse=True) if ".iOS-" in k for d in items[k] if d["name"].startswith("iPhone")))')
 xcrun simctl boot "$device" || xcrun simctl list devices | grep "$device.*Booted"
 trap 'xcrun simctl shutdown "$device" || true' EXIT
 app="$PWD/build/Simulator.app"
