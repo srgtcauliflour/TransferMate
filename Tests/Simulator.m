@@ -26,17 +26,17 @@
     return [reader readRGBA:data width:CGImageGetWidth(cg) height:CGImageGetHeight(cg)];
 }
 + (NSString *)integration:(TransferController *)vc directory:(NSString *)documents {
-    for (int trial=0; trial<2; trial++) {
+    for (int trial=0; trial<3; trial++) {
         @autoreleasepool {
             [vc home];
             vc.useCore = YES;
             vc.restoring = NO;
             NSURL *file = [NSURL fileURLWithPath:[documents stringByAppendingPathComponent:@"demo.bin"]];
-            NSMutableData *input = [NSMutableData dataWithLength:trial ? 9001 : 131072];
+            NSMutableData *input = [NSMutableData dataWithLength:trial==2 ? CC_TM_MAX+1 : trial ? 9001 : 131072];
             uint32_t seed=13;
             for (NSUInteger i=0;i<input.length;i++) {
                 seed ^= seed<<13; seed ^= seed>>17; seed ^= seed<<5;
-                ((uint8_t *)input.mutableBytes)[i] = trial ? (uint8_t)seed : (uint8_t)i;
+                ((uint8_t *)input.mutableBytes)[i] = trial==1 ? (uint8_t)seed : (uint8_t)(i+i/1048576);
             }
             if (![input writeToURL:file atomically:YES]) return @"Test input failed";
             NSURL *url = nil;
@@ -44,18 +44,19 @@
             if (err || !url) return err ?: @"No code";
             vc.result = url;
             [vc finished];
-            if (![vc.code hasPrefix:trial ? @"TM2." : @"TC1."]) return @"Wrong code selection";
+            if (![vc.code hasPrefix:trial==2 ? @"TC2." : trial ? @"TM2." : @"TC1."]) return @"Wrong code selection";
             NSMutableData *packet = [NSMutableData dataWithLength:vc.payloadSize];
             FILE *text = fopen(url.fileSystemRepresentation,"rb");
             if (!text || glyph_pack(text,packet.mutableBytes,packet.length)!=TM_OK) return @"Packing failed";
             fclose(text);
             Glyph *sender = [Glyph new], *reader = [Glyph new];
-            if (!reader || ![sender start:packet] || sender.count!=(trial ? 4 : 1)) return @"JS start failed";
+            if (!reader || ![sender start:packet] || sender.count!=(trial==1 ? 5 : 1)) return @"JS start failed";
             NSData *restored = nil;
             for (NSUInteger n=sender.count;n>0;n--) {
+                if (trial==1 && n==3) continue; // Drop a data frame, keep CP1.
                 UIImage *frame = [sender frame:n-1];
                 restored = [self receiveImage:frame reader:reader];
-                if (n>1 && (restored || !reader.received || [self receiveImage:frame reader:reader]))
+                if (n>1 && (restored || [self receiveImage:frame reader:reader]))
                     return @"Duplicate or incomplete frame failed";
             }
             if (![packet isEqual:restored]) return @"CC1 reconstruction failed";

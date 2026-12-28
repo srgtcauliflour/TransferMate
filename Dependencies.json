@@ -1,22 +1,23 @@
 {
   "CauliCore": {
-    "revision": "1f38f074797ebc7c46102484269a875647ccd5de",
+    "revision": "4747cab38df59d55b105393f8b9abdbbfb684f71",
     "files": {
-      "adapters/transfermate.c": "711c4ba8a5fb31d80f39d6bcda89625ea6c10d5a5d76c33f3883aa434abee222",
-      "adapters/transfermate.h": "fdf60b76c5e647fc345c8f69b1c4327f1a21c94fb20c7190b85d3648719f152b",
+      "adapters/transfermate.c": "f2edb9a56a028bd08a55b70635fc5843c4e2bdd62ecce2e85006d0a6d0f78502",
+      "adapters/transfermate.h": "779185609fc528d19fb701402a16daccb56e0704b21392163460b97a77dea4a3",
       "src/adaptive.c": "f22431d94076cd89a1f508b9027a75d1252dcfd0e83e5e7b155e915544ac44c9",
       "src/caulicore.c": "65855104033f271a0fd3d95479e7806a0bee7f759a89dbff755b9a681306fcfe",
       "src/caulicore.h": "f801dfef0c6c58d6264526d3c71a49c4db959f804ae32f655e86563fda4d0e0f",
       "src/d1.h": "4a6b67aa8dc66fe6271ed217b53e29156a45dd728330b93b3105a9cf8630b3f8",
       "src/digest.c": "c26241f48d3cbb2aa5b5a4ad0c0d035a929fd1982957caaa4c8fdbb828155719",
       "src/digest.h": "fce7c0123b32607fa120a57768231a5d8ab35686fe4c287a22b09e6426f0e57c",
-      "tests/transfermate.c": "9646ebe848a4020ca479e4b0d27b6c59a2f55c2273e95322c183b60284549e4b"
+      "tests/transfermate.c": "9646ebe848a4020ca479e4b0d27b6c59a2f55c2273e95322c183b60284549e4b",
+      "tests/large.c": "47a12757c27691473877a981c1a010d8b76cc9f9cce27de21ad03f475ec34a75"
     }
   },
   "CauliGlyph": {
-    "revision": "fcdd837efbb0747a418cf831ab19291c138ee70b",
+    "revision": "ea2b571387119adbd09806eb29983f2643ec0eba",
     "files": {
-      "cauliglyph.js": "2d73d474ac5df516595767813f263268a43991c6d67751ccdf400cb00716dc82"
+      "cauliglyph.js": "6753668b8fac2a8070c1b0b14dc2116b0edc3dae7eee4a8224f268c636a32fbd"
     }
   }
 }

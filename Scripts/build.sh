@@ -11,7 +11,7 @@ sdk=$(xcrun --sdk iphoneos --show-sdk-path)
 xcrun --sdk iphoneos clang -isysroot "$sdk" -target arm64-apple-ios12.0 \
     -fobjc-arc -fmodules -Os -Wall -Wno-deprecated-declarations -ICodec \
     App/Main.m "${ios[@]}" "${codec[@]}" -framework AVFoundation -framework UIKit -framework Foundation \
-    -framework CoreImage -framework QuartzCore -lz -lcompression -o "$app/TransferMate"
+    -framework CoreImage -framework QuartzCore -lcompression -o "$app/TransferMate"
 cp App/Info.plist "$app/Info.plist"
 plutil -lint "$app/Info.plist"
 xcrun ibtool --compile "$app/Launch.storyboardc" App/Launch.storyboard \

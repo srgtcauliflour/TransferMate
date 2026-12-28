@@ -34,10 +34,7 @@ static NSData *copyBytes(JSValue *value, size_t expected) {
 
 @interface Glyph ()
 @property(nonatomic,strong) JSContext *js;
-@property(nonatomic,strong) NSMutableData *assembled;
-@property(nonatomic,strong) NSMutableIndexSet *parts;
-@property(nonatomic,strong) NSData *key;
-@property(nonatomic) NSUInteger count, depth;
+@property(nonatomic) NSUInteger count, received;
 @property(nonatomic,copy) NSString *issue;
 @end
 
@@ -53,7 +50,6 @@ static NSData *copyBytes(JSValue *value, size_t expected) {
     if (_js.exception || !_js[@"tmRead"].isObject || !_js[@"tmFrame"].isObject) return nil;
     return self;
 }
-- (NSUInteger)received { return self.parts.count; }
 - (BOOL)start:(NSData *)payload {
     if (!payload.length || payload.length > GLYPH_MAX) return NO;
     JSValue *bytes = array(self.js,payload), *digest = array(self.js,identifier(payload));
@@ -88,44 +84,23 @@ static NSData *copyBytes(JSValue *value, size_t expected) {
     if (!input) return nil;
     JSValue *frame = [self.js[@"tmRead"] callWithArguments:@[input,@(width),@(height)]];
     if (!frame.isObject) return nil;
-    NSUInteger size = frame[@"size"].toUInt32, cap = frame[@"capacity"].toUInt32;
-    NSUInteger depth = frame[@"depth"].toUInt32, index = frame[@"index"].toUInt32;
-    NSUInteger count = frame[@"total"].toUInt32;
-    if (size < 5 || size > GLYPH_MAX || depth < 1 || depth > 3 || cap != depth*764-32 ||
-        count != (size+cap-1)/cap || index >= count) return nil;
+    if (frame[@"conflict"].toBool) {
+        self.issue = @"Different or conflicting frame. Resume the original scan or cancel.";
+        return nil;
+    }
+    NSUInteger size = frame[@"size"].toUInt32;
+    NSUInteger count = frame[@"total"].toUInt32, got = frame[@"received"].toUInt32;
+    if (size < 5 || size > GLYPH_MAX || !count || got > count) return nil;
+    self.count = count;
+    self.received = got;
+    if (got < count) return nil;
+    NSData *payload = copyBytes(frame[@"bytes"],size);
     NSData *key = copyBytes(frame[@"id"],16);
-    NSUInteger offset = index*cap;
-    NSData *piece = copyBytes(frame[@"bytes"],MIN(cap,size-offset));
-    if (!key || !piece) return nil;
-    if (!self.key) {
-        self.parts = [NSMutableIndexSet indexSet];
-        self.assembled = [NSMutableData dataWithLength:size];
-        self.key = key;
-        self.count = count;
-        self.depth = depth;
-    }
-    if (![self.key isEqual:key] || size != self.assembled.length || self.depth != depth) {
-        self.issue = @"Different file. Return to the first display or cancel.";
-        return nil;
-    }
-    NSRange range = NSMakeRange(offset,piece.length);
-    if ([self.parts containsIndex:index]) {
-        if (![[self.assembled subdataWithRange:range] isEqual:piece])
-            self.issue = @"Conflicting frame. Cancel and scan again.";
-        return nil;
-    }
-    [self.assembled replaceBytesInRange:range withBytes:piece.bytes];
-    [self.parts addIndex:index];
-    if (self.received < self.count) return nil;
-    if (![identifier(self.assembled) isEqual:self.key]) {
+    self.received = 0;
+    if (!payload || !key || ![identifier(payload) isEqual:key]) {
         self.issue = @"File check failed. Scanning again…";
-        [self.parts removeAllIndexes];
         return nil;
     }
-    NSData *payload = self.assembled;
-    self.assembled = nil;
-    self.parts = nil;
-    self.key = nil;
     return payload;
 }
 @end

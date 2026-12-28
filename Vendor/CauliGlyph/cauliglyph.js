@@ -80,12 +80,62 @@ function scramble(a){
   let s=0x43535431;
   for(let i=0;i<a.length;i++){s^=s<<13;s^=s>>>17;s^=s<<5;a[i]^=s&255}
 }
-function optical(p,depth,index,id){
+// CP1 is systematic: original CC1 images stay unchanged. Each group
+// has disjoint Cauchy row and column coordinates in the existing field.
+const GROUP=80,ROWS=16;
+function repairCount(total){return Math.ceil(total/5)}
+function combine(target,source,factor){
+  if(!factor)return;
+  for(let i=0;i<source.length;i++)target[i]^=times(source[i],factor);
+}
+function coefficient(row,column){return inv((GROUP+row)^column)}
+function frameBytes(p,depth,index,repair=false){
+  const cap=capacity(depth),total=Math.max(1,Math.ceil(p.length/cap));
+  check(Number.isInteger(index)&&index>=0&&index<total+(repair?repairCount(total):0));
+  if(index<total)return p.subarray(index*cap,(index+1)*cap);
+  const out=new Uint8Array(cap),r=index-total,start=Math.floor(r/ROWS)*GROUP;
+  for(let i=start;i<Math.min(start+GROUP,total);i++){
+    combine(out,p.subarray(i*cap,(i+1)*cap),coefficient(r%ROWS,i-start));
+  }
+  return out;
+}
+
+// Subtract known columns, then solve only the missing columns (at most 16).
+function recoverGroup(parts,parity,{size,total,depth},group){
+  const start=group*GROUP,end=Math.min(total,start+GROUP),cap=capacity(depth);
+  const missing=[],rows=[];
+  for(let i=start;i<end;i++)if(!parts.has(i))missing.push(i);
+  if(!missing.length||missing.length>ROWS)return [];
+  for(let r=0;r<ROWS&&rows.length<missing.length;r++){
+    const block=parity.get(total+group*ROWS+r);
+    if(block)rows.push({r,block});
+  }
+  if(rows.length<missing.length)return [];
+  const matrix=rows.map(({r,block})=>{
+    const rhs=block.slice();
+    for(let i=start;i<end;i++)if(parts.has(i))combine(rhs,parts.get(i),coefficient(r,i-start));
+    return {rhs,a:Uint8Array.from(missing,i=>coefficient(r,i-start))};
+  });
+  for(let j=0;j<matrix.length;j++){
+    // Every square Cauchy submatrix is invertible, including leading minors.
+    const pivot=matrix[j],scale=inv(pivot.a[j]);
+    for(const v of [pivot.a,pivot.rhs])for(let k=0;k<v.length;k++)v[k]=times(v[k],scale);
+    for(const other of matrix)if(other!==pivot){
+      const factor=other.a[j];
+      combine(other.a,pivot.a,factor);
+      combine(other.rhs,pivot.rhs,factor);
+    }
+  }
+  return missing.map((i,j)=>[i,matrix[j].rhs.slice(0,Math.min(cap,size-i*cap))]);
+}
+function optical(p,depth,index,id,repair=false){
   const cap=capacity(depth),blocks=4*depth;
-  check(p.length<=MAX && index>=0&&index<Math.max(1,Math.ceil(p.length/cap))&&Number.isInteger(index)&&id.length>=16);
+  check(p.length<=MAX&&id.length>=16);
+  const bytes=frameBytes(p,depth,index,repair);
   const data=new Uint8Array(cap+32);
-  data.set([67,67,49,depth]);put(data,4,p.length);put(data,8,index);
-  data.set(id.subarray(0,16),12);data.set(p.subarray(index*cap,(index+1)*cap),28);
+  data.set([67,index>=Math.max(1,Math.ceil(p.length/cap))?80:67,49,depth]);
+  put(data,4,p.length);put(data,8,index);
+  data.set(id.subarray(0,16),12);data.set(bytes,28);
   put(data,cap+28,crc(data.subarray(0,cap+28)));
   const stream=new Uint8Array(blocks*255);
   for(let i=0;i<blocks;i++){
@@ -134,16 +184,17 @@ function frameData(values,depth,attempt){
     repairs+=count;a.set(w.subarray(0,191),i*191);
     if(!i){
       if(attempt)attempt.stage='header';
-      check(u32(a,0)===((depth<<24)|0x314343));
+      check(u32(a,0)===((depth<<24)|0x314343)||u32(a,0)===((depth<<24)|0x315043));
     }
   }
   if(attempt)attempt.stage='crc';
   check(crc(a.subarray(0,-4))===u32(a,a.length-4));
   const size=u32(a,4),index=u32(a,8),cap=capacity(depth),total=Math.max(1,Math.ceil(size/cap));
   if(attempt)attempt.stage='bounds';
-  check(size<=MAX&&index<total);
+  const parity=a[1]===80;
+  check(size<=MAX&&(parity?index>=total&&index<total+repairCount(total):index<total));
   if(attempt)attempt.stage='decoded';
-  return {size,index,total,depth,repairs,id:a.slice(12,28),bytes:a.slice(28,28+Math.min(size-index*cap,cap))};
+  return {size,index,total,depth,repairs,parity,id:a.slice(12,28),bytes:a.slice(28,28+(parity?cap:Math.min(size-index*cap,cap)))};
 }
 // Find four isolated dark rings around a light centre, one per quadrant.
 function markers({width:w,height:h,data:d},diag,threshold){
@@ -475,17 +526,37 @@ function scanFrame({width:w,height:h,data},points,diag,pass){
   return null;
 }
 class Assembly{
-  constructor(){this.parts=new Map()}
-  async add(frame){
+  constructor(){this.parts=new Map();this.parity=new Map();this.recovered=0}
+  has(index){return this.parts.has(index)||this.parity.has(index)}
+  clone(){
+    return Object.assign(new Assembly(),{first:this.first,parts:new Map(this.parts),
+      parity:new Map(this.parity),recovered:this.recovered});
+  }
+  ingest(frame){
     const {index,total,id,depth,bytes,size}=frame;
     const cap=capacity(depth);
     check(Number.isInteger(size)&&size>=0&&size<=MAX&&total===Math.max(1,Math.ceil(size/cap)));
-    check(Number.isInteger(index)&&index>=0&&index<total&&id.length===16);
-    check(bytes.length===Math.min(cap,size-index*cap));
+    const isRepair=frame.parity===true;
+    check(Number.isInteger(index)&&index>=0&&id.length===16);
+    check(isRepair?index>=total&&index<total+repairCount(total):index<total);
+    check(bytes.length===(isRepair?cap:Math.min(cap,size-index*cap)));
     if(!this.first)this.first={size,total,depth,id:Uint8Array.from(id)};
     check(equal(this.first.id,id)&&this.first.depth===depth&&this.first.size===size,'Different transfer or colour depth. Reset before switching.');
-    if(this.parts.has(index))check(equal(this.parts.get(index),bytes));
-    this.parts.set(index,Uint8Array.from(bytes));
+    const store=isRepair?this.parity:this.parts;
+    if(store.has(index))check(equal(store.get(index),bytes));
+    else{
+      store.set(index,Uint8Array.from(bytes));
+      const group=isRepair?Math.floor((index-total)/ROWS):Math.floor(index/GROUP);
+      if(this.parity.size){
+        const fixed=recoverGroup(this.parts,this.parity,this.first,group);
+        for(const [i,b] of fixed)this.parts.set(i,b);
+        this.recovered+=fixed.length;
+      }
+    }
+  }
+  async add(frame){
+    this.ingest(frame);
+    const {size,depth,total,id}=this.first;
     if(this.parts.size!==total)return null;
     const p=new Uint8Array(size);
     for(const [i,b] of this.parts)p.set(b,i*capacity(depth));
@@ -495,16 +566,23 @@ class Assembly{
 }
 
 // Prepare once and render lazily. Keep a snapshot so later input edits cannot mix frames.
-async function encode(bytes,{depth=3}={}){
+async function encode(bytes,{depth=3,repair=false}={}){
   check(bytes instanceof Uint8Array && bytes.length<=MAX,'Expected a Uint8Array within the payload limit.');
   const payload=Uint8Array.from(bytes),id=await sha(payload),cap=capacity(depth);
-  return Object.freeze({count:Math.max(1,Math.ceil(payload.length/cap)),depth,
-    frame(index,scale=8){return raster(optical(payload,depth,index,id),scale)}});
+  check(typeof repair==='boolean','Expected a boolean repair option.');
+  const dataCount=Math.max(1,Math.ceil(payload.length/cap));
+  return Object.freeze({dataCount,count:dataCount+(repair?repairCount(dataCount):0),depth,
+    frame(index,scale=8){return raster(optical(payload,depth,index,id,repair),scale)}});
 }
 async function decode(images){
   const assembly=new Assembly();
   let result=null;
-  for await(const image of images)result=await assembly.add(readOptical(image));
+  for await(const image of images){
+    const frame=readOptical(image);
+    // Validate trailing frames without rehashing a completed file for each repair.
+    if(result)assembly.ingest(frame);
+    else result=await assembly.add(frame);
+  }
   check(result,'Missing frames. Received '+assembly.parts.size+' of '+(assembly.first?.total??'?'));
   return result;
 }
@@ -586,5 +664,5 @@ function drawQR(s,canvas){
   m.forEach((row,y)=>row.forEach((v,x)=>{if(v)c.fillRect((x+4)*8,(y+4)*8,8,8)}));
 }
 
-return Object.freeze({encode,decode,readOptical,inspectOptical,Assembly,capacity,qr,drawQR,sha,equal,crc,optical,raster,protect,correct,MAX});
+return Object.freeze({encode,decode,readOptical,inspectOptical,Assembly,capacity,frameBytes,repairCount,qr,drawQR,sha,equal,crc,optical,raster,protect,correct,MAX});
 });

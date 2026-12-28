@@ -3,29 +3,6 @@
 #include <string.h>
 #include <unistd.h>
 
-// iOS cannot rely on write access to /tmp. Use private, anonymous files
-// in the app sandbox, inheriting the app's data protection.
-static FILE *private_stage(void) {
-    const char *dir = getenv("TMPDIR");
-#ifdef __APPLE__
-    if (!dir || !*dir) return NULL;
-#else
-    if (!dir || !*dir) dir = "/tmp";
-#endif
-    char name[4096];
-    int n = snprintf(name, sizeof name, "%s/tmp-transfer-XXXXXX", dir);
-    if (n < 0 || (size_t)n >= sizeof name) return NULL;
-    int fd = mkstemp(name);
-    if (fd < 0) return NULL;
-    if (unlink(name)) { close(fd); return NULL; }
-    FILE *stream = fdopen(fd, "w+b");
-    if (!stream) close(fd);
-    return stream;
-}
-#define tmpfile private_stage
-#include "../Vendor/CauliCore/adapters/transfermate.c"
-#undef tmpfile
-
 static TMStatus publish(FILE *stage, FILE *dst, TMProgress tick, void *ctx) {
     uint8_t block[32768];
     size_t n;
@@ -44,17 +21,21 @@ TMStatus transfer_encode(FILE *src, FILE *dst, const char *name, bool modern,
     if (fseeko(src, 0, SEEK_END)) return TM_IO;
     off_t size = ftello(src);
     if (size < 0 || fseeko(src, 0, SEEK_SET)) return TM_IO;
-    if (!modern || size > CC_TM_MAX)
+    if (!modern || (uint64_t)size > CC_TM_CHUNKED_MAX)
         return tm_encode(src, dst, name, tick, ctx);
     FILE *stage = NULL;
-    TMStatus status = cc_tm_encode(src, &stage, name, true, tick, ctx);
+    TMStatus status = cc_tm_encode_large(src, &stage, name, tick, ctx);
     return status == TM_OK ? publish(stage, dst, tick, ctx) : status;
 }
 
 TMStatus transfer_decode(FILE *src, FILE *dst, TMInfo *info, uint64_t limit,
                          TMProgress tick, void *ctx) {
-    // TC1 is bounded. Preserve the direct streaming route for large TM1/TM2.
-    if (limit > CC_TM_MAX) return tm_decode(src, dst, info, limit, tick, ctx);
+    // Raw TM1/TM2 need no additional staging copy, even with wrapped text.
+    TMInfo baseline;
+    rewind(src);
+    bool plain = tm_inspect(src, &baseline) == TM_OK;
+    rewind(src);
+    if (plain) return tm_decode(src, dst, info, limit, tick, ctx);
     FILE *stage = NULL;
     TMStatus status = cc_tm_decode(src, &stage, info, limit, tick, ctx);
     return status == TM_OK ? publish(stage, dst, tick, ctx) : status;

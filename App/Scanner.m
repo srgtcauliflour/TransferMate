@@ -118,7 +118,7 @@
     if (self.closed || self.collecting) return;
     for (AVMetadataMachineReadableCodeObject *item in objects) {
         NSString *value = item.stringValue;
-        if (![value hasPrefix:@"TC1."] && ![value hasPrefix:@"TM2."] && ![value hasPrefix:@"TM1."]) continue;
+        if (![value hasPrefix:@"TC2."] && ![value hasPrefix:@"TC1."] && ![value hasPrefix:@"TM2."] && ![value hasPrefix:@"TM1."]) continue;
         self.closed = YES;
         void (^onCode)(NSString *) = self.onCode;
         [self dismissViewControllerAnimated:YES completion:^{ if (onCode) onCode(value); }];

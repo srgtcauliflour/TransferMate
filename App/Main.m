@@ -146,7 +146,7 @@ static UIImage *makeQR(NSString *code) {
     self.payloadSize = 0;
     [self startPage:@"TransferMate" detail:@"Send a file using text or a visual code. Both phones can stay offline."];
     [self label:@"Send a file" style:UIFontTextStyleTitle2];
-    UIButton *open = [self button:@"Choose file for TransferMate 0.2+" primary:YES action:@selector(choose:)];
+    UIButton *open = [self button:@"Choose file for TransferMate 0.3+" primary:YES action:@selector(choose:)];
     open.tag = 1;
     UIButton *legacy = [self button:@"Choose file for older versions" primary:NO action:@selector(choose:)];
     legacy.tag = 2;
@@ -364,6 +364,9 @@ static bool progress(void *context, uint64_t done, uint64_t total) {
     NSString *bad = @"The code is incomplete or damaged. Check the characters and their case, then try again.";
     NSString *space = @"Unable to read or write the whole file. Check free space and try again.";
     NSString *name = @"TransferMate.txt";
+    NSDictionary *storage = [NSFileManager.defaultManager attributesOfFileSystemForPath:folder.path error:nil];
+    uint64_t freeBytes = [storage[NSFileSystemFreeSize] unsignedLongLongValue];
+    const uint64_t reserve = 16u*1024u*1024u;
     TMInfo info = {0};
     if (self.restoring) {
         if (cc_tm_inspect(source, &info) != TM_OK) { fclose(source); return bad; }
@@ -373,9 +376,12 @@ static bool progress(void *context, uint64_t done, uint64_t total) {
             [name rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound) {
             fclose(source); return @"The code has an invalid filename.";
         }
-        NSDictionary *storage = [NSFileManager.defaultManager attributesOfFileSystemForPath:folder.path error:nil];
-        uint64_t freeBytes = [storage[NSFileSystemFreeSize] unsignedLongLongValue];
-        if (!freeBytes || info.size > freeBytes || freeBytes - info.size < 16777216) {
+        TMInfo raw;
+        BOOL plain = tm_inspect(source,&raw) == TM_OK;
+        rewind(source);
+        uint64_t available = freeBytes > reserve ? freeBytes-reserve : 0;
+        // TC2 can simultaneously hold packed records and restored bytes.
+        if (!freeBytes || info.size > (plain ? available : (available/201)*100)) {
             fclose(source); return @"There isn’t enough free space to restore this file.";
         }
         if (info.size > 67108864 && length.unsignedLongLongValue < info.size / 10 &&
@@ -390,7 +396,10 @@ static bool progress(void *context, uint64_t done, uint64_t total) {
         status = transfer_decode(source, dest, &info, limit, progress, (__bridge void *)self);
         if (status == TM_OK && (limit != info.size || strcmp(name.UTF8String, info.name))) status = TM_INVALID;
     } else {
-        status = transfer_encode(source, dest, file.lastPathComponent.UTF8String, self.useCore, progress, (__bridge void *)self);
+        // Use the original stream path if the comparison would risk filling storage.
+        uint64_t available = freeBytes > reserve ? freeBytes-reserve : 0;
+        BOOL trial = self.useCore && length.unsignedLongLongValue <= available/4;
+        status = transfer_encode(source, dest, file.lastPathComponent.UTF8String, trial, progress, (__bridge void *)self);
     }
     fclose(source);
     if (fclose(dest)) status = TM_IO;
@@ -413,12 +422,15 @@ static bool progress(void *context, uint64_t done, uint64_t total) {
         [self startPage:@"Code ready" detail:[NSString stringWithFormat:@"%@ characters. %@ Anyone with the full code can restore the file.", count, hint]];
         FILE *check = fopen(self.result.fileSystemRepresentation,"rb");
         char prefix[4] = {0};
-        BOOL tc1 = check && fread(prefix,1,4,check)==4 && !memcmp(prefix,"TC1.",4);
+        unsigned mode = 0;
+        if (check && fread(prefix,1,4,check)==4)
+            mode = !memcmp(prefix,"TC1.",4) ? 1 : !memcmp(prefix,"TC2.",4) ? 2 : 0;
         if (check) fclose(check);
-        if (tc1) [self label:@"CauliCore shortened this code. Use TransferMate 0.2 or later to restore it." style:UIFontTextStyleSubheadline];
-        self.payloadSize = glyph_size(length.unsignedIntegerValue,tc1);
+        if (mode) [self label:@"CauliCore shortened this code. Use TransferMate 0.3 or later to restore it." style:UIFontTextStyleSubheadline];
+        self.payloadSize = glyph_size(length.unsignedIntegerValue,mode);
         if (self.payloadSize && self.useCore) {
             NSUInteger frames = (self.payloadSize+2259)/2260;
+            if (frames > 1) frames += (frames+4)/5;
             NSString *title = frames == 1 ? @"Show CauliGlyph" :
                 [NSString stringWithFormat:@"Show CauliGlyph · %lu frames",(unsigned long)frames];
             [self button:title primary:YES action:@selector(playGlyph)];

@@ -99,7 +99,7 @@
                 }
                 if (self.playing) {
                     self.symbol.image = image;
-                    self.hint.text = [NSString stringWithFormat:@"Scan with TransferMate 0.2+  ·  %lu / %lu",
+                    self.hint.text = [NSString stringWithFormat:@"Scan with TransferMate 0.3+  ·  %lu / %lu",
                                       (unsigned long)index+1,(unsigned long)self.count];
                     self.next = (index+1)%self.count;
                 }

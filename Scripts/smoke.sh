@@ -18,7 +18,7 @@ sdk=$(xcrun --sdk iphonesimulator --show-sdk-path)
 xcrun --sdk iphonesimulator clang -isysroot "$sdk" -target "$(uname -m)-apple-ios15.0-simulator" \
   -fobjc-arc -fmodules -O1 -Wno-deprecated-declarations -ICodec \
   Tests/Simulator.m "${ios[@]}" "${codec[@]}" -framework AVFoundation -framework UIKit -framework Foundation \
-  -framework CoreImage -framework QuartzCore -lz -lcompression -o "$app/TransferMate"
+  -framework CoreImage -framework QuartzCore -lcompression -o "$app/TransferMate"
 codesign -s - -f "$app"
 xcrun simctl bootstatus "$device" -b
 xcrun simctl install "$device" "$app"
