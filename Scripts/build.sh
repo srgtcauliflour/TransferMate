@@ -27,4 +27,5 @@ cd "$root"
 rm -f TransferMate.ipa
 /usr/bin/zip -qr TransferMate.ipa Payload
 /usr/bin/unzip -t TransferMate.ipa
+python3 ../Scripts/verify-ipa.py
 shasum -a 256 TransferMate.ipa
