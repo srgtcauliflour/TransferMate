@@ -29,6 +29,12 @@
     for (int trial=0; trial<3; trial++) {
         @autoreleasepool {
             [vc home];
+            UIDocumentPickerViewController *picker = [vc importPicker];
+            if (picker.delegate != vc || picker.allowsMultipleSelection ||
+                picker.documentPickerMode != UIDocumentPickerModeImport) return @"Not a single-file import picker";
+            vc.activePicker = picker;
+            [vc documentPickerWasCancelled:picker];
+            if (vc.activePicker || !vc.input) return @"Picker cancellation failed";
             vc.useCore = YES;
             vc.restoring = NO;
             NSURL *file = [NSURL fileURLWithPath:[documents stringByAppendingPathComponent:@"demo.bin"]];
@@ -74,6 +80,16 @@
     }
     return @"PASS";
 }
++ (void)waitForShare:(TransferController *)vc report:(NSString *)report attempts:(int)n {
+    if (vc.code.length || !n) {
+        NSString *answer = [vc.code hasPrefix:@"TM2."] && vc.useCore && !vc.restoring ? @"PASS" : @"Files import failed";
+        [answer writeToFile:report atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        return;
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC/10), dispatch_get_main_queue(), ^{
+        [self waitForShare:vc report:report attempts:n-1];
+    });
+}
 + (void)waitFor:(TransferController *)vc sample:(NSString *)sample attempts:(int)n {
     NSFileManager *fm = NSFileManager.defaultManager;
     NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
@@ -92,9 +108,27 @@
         [fm copyItemAtURL:vc.result toURL:file error:nil];
         [vc home];
         vc.restoring = NO;
-        [vc prepare:file local:YES];
+        // A real local copy delivered over the single-URL delegate route.
+        UIDocumentPickerViewController *picker = [vc importPicker];
+        vc.activePicker = picker;
+        [picker.delegate documentPicker:picker didPickDocumentAtURL:file];
+        [vc documentPicker:picker didPickDocumentsAtURLs:@[file]]; // second callback must be ignored
     } else if (vc.result && !vc.restoring) {
+        NSString *fixture = [documents stringByAppendingPathComponent:@"hello.txt"];
+        if (![[NSString stringWithContentsOfFile:fixture encoding:NSUTF8StringEncoding error:nil] isEqualToString:@"Beam me up, Scotty!\n"]) {
+            [@"Source was modified" writeToFile:report atomically:YES encoding:NSUTF8StringEncoding error:nil];
+            return;
+        }
         NSString *answer = [vc.code isEqualToString:@"TM2.Glgm#i+BChlk*/MVc,yhKj-6Tl\"X.ya'G\"(lk;CZ0AbVkEEb:976(\"lAs\"LG"] && makeQR(vc.code) ? [self integration:vc directory:documents] : @"Encode failed";
+        if ([answer isEqual:@"PASS"]) {
+            [vc home];
+            AppDelegate *delegate = (AppDelegate *)UIApplication.sharedApplication.delegate;
+            if ([delegate application:UIApplication.sharedApplication openURL:[NSURL fileURLWithPath:fixture] options:@{}]) {
+                [self waitForShare:vc report:report attempts:150];
+                return;
+            }
+            answer = @"Files open-in failed";
+        }
         [answer writeToFile:report atomically:YES encoding:NSUTF8StringEncoding error:nil];
         return;
     }

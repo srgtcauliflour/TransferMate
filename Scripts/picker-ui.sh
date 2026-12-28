@@ -1,0 +1,17 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+device=$(cat build/simulator-id)
+cp App/Info.plist build/Picker-Info.plist
+plutil -replace CFBundleIdentifier -string '$(PRODUCT_BUNDLE_IDENTIFIER)' build/Picker-Info.plist
+plutil -replace CFBundleExecutable -string '$(EXECUTABLE_NAME)' build/Picker-Info.plist
+plutil -remove CFBundleSupportedPlatforms build/Picker-Info.plist
+plutil -remove UIRequiredDeviceCapabilities build/Picker-Info.plist
+plutil -remove MinimumOSVersion build/Picker-Info.plist
+if ! ruby -rxcodeproj -e 'exit 0'; then
+    gem install xcodeproj -v 1.27.0 --no-document
+fi
+ruby Scripts/picker-ui.rb
+xcodebuild -project build/Picker.xcodeproj -scheme Picker -destination "platform=iOS Simulator,id=$device" \
+    -derivedDataPath build/DerivedData -parallel-testing-enabled NO \
+    -only-testing:PickerUITests/PickerUITests/testTapLocalFile test

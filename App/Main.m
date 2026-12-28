@@ -1,4 +1,5 @@
 #import <UIKit/UIKit.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <CoreImage/CoreImage.h>
 #import "Transfer.h"
 #import "Glyph.h"
@@ -51,6 +52,7 @@ static UIImage *makeQR(NSString *code) {
 @property(nonatomic,strong) UILabel *status;
 @property(nonatomic,strong) NSURL *result;
 @property(nonatomic,copy) NSString *code;
+@property(nonatomic,weak) UIDocumentPickerViewController *activePicker;
 @property(nonatomic) BOOL restoring;
 @property(nonatomic) BOOL useCore;
 @property(nonatomic) NSUInteger payloadSize;
@@ -144,7 +146,7 @@ static UIImage *makeQR(NSString *code) {
     self.result = nil;
     self.useCore = NO;
     self.payloadSize = 0;
-    [self startPage:@"TransferMate" detail:@"Send a file using text or a visual code. Both phones can stay offline."];
+    [self startPage:@"TransferMate" detail:@"Choose a file below or share it from Files to TransferMate. Both phones can stay offline."];
     [self label:@"Send a file" style:UIFontTextStyleTitle2];
     UIButton *open = [self button:@"Choose file for TransferMate 0.3+" primary:YES action:@selector(choose:)];
     open.tag = 1;
@@ -248,15 +250,71 @@ static UIImage *makeQR(NSString *code) {
     player.modalPresentationStyle = UIModalPresentationFullScreen;
     [self presentViewController:player animated:YES completion:nil];
 }
+- (UIDocumentPickerViewController *)importPicker {
+    UIDocumentPickerViewController *picker;
+    if (@available(iOS 14, *)) {
+        picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeData] asCopy:YES];
+    } else {
+        picker = [[UIDocumentPickerViewController alloc] initWithDocumentTypes:@[@"public.data"] inMode:UIDocumentPickerModeImport];
+    }
+    picker.allowsMultipleSelection = NO;
+    picker.modalPresentationStyle = UIModalPresentationFullScreen;
+    picker.delegate = self;
+    return picker;
+}
 - (void)choose:(UIButton *)button {
+    if (self.presentedViewController || self.activePicker) return;
+    [self.view endEditing:YES];
     self.useCore = button.tag == 1;
     self.restoring = button.tag == 0;
-    UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc] initWithDocumentTypes:@[@"public.data"] inMode:UIDocumentPickerModeOpen];
-    picker.delegate = self;
+    UIDocumentPickerViewController *picker = [self importPicker];
+    self.activePicker = picker;
     [self presentViewController:picker animated:YES completion:nil];
 }
+// A provider may finish its callback before UIKit finishes closing Files.
+// Finish dismissal before starting work or presenting errors. Consume once.
+- (void)finishPicker:(UIDocumentPickerViewController *)picker url:(NSURL *)url cancelled:(BOOL)cancelled {
+    if (!picker || picker != self.activePicker) return;
+    self.activePicker = nil;
+    picker.delegate = nil;
+    void (^ready)(void) = ^{
+        if (cancelled) return;
+        if (!url.isFileURL) {
+            [self message:@"No file received" detail:@"Pick a downloaded file in On My iPhone, or share it from Files to TransferMate."];
+            return;
+        }
+        [self prepare:url local:YES];
+    };
+    if (picker.isBeingDismissed && picker.transitionCoordinator) {
+        BOOL queued = [picker.transitionCoordinator animateAlongsideTransition:nil
+            completion:^(id<UIViewControllerTransitionCoordinatorContext> context) {
+                dispatch_async(dispatch_get_main_queue(), ready);
+            }];
+        if (queued) return;
+    }
+    if (self.presentedViewController == picker && !picker.isBeingDismissed) {
+        [picker dismissViewControllerAnimated:YES completion:ready];
+    } else {
+        dispatch_async(dispatch_get_main_queue(), ready);
+    }
+}
 - (void)documentPicker:(UIDocumentPickerViewController *)picker didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
-    if (urls.firstObject) [self prepare:urls.firstObject local:NO];
+    [self finishPicker:picker url:urls.firstObject cancelled:NO];
+}
+- (void)documentPicker:(UIDocumentPickerViewController *)picker didPickDocumentAtURL:(NSURL *)url {
+    [self finishPicker:picker url:url cancelled:NO];
+}
+- (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)picker {
+    [self finishPicker:picker url:nil cancelled:YES];
+}
+- (BOOL)receiveFile:(NSURL *)url {
+    [self loadViewIfNeeded];
+    if (!url.isFileURL || self.presentedViewController || self.activePicker || !self.input) return NO;
+    // Files > Share is an explicit send, even if the file itself contains a code.
+    self.useCore = YES;
+    self.restoring = NO;
+    [self prepare:url local:NO];
+    return YES;
 }
 - (void)pasted {
     NSString *value = [self.input.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
@@ -273,6 +331,19 @@ static UIImage *makeQR(NSString *code) {
     }
     [self prepare:url local:YES];
 }
+// Only remove copies that belong to the app. Never delete the original
+// selected in Files, including when a provider returns an unexpected URL.
+static BOOL temporaryInput(NSURL *url, BOOL imported) {
+    NSURL *tmp = [NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES];
+    NSURL *documents = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
+    NSURL *inbox = [documents URLByAppendingPathComponent:@"Inbox" isDirectory:YES];
+    NSString *path = url.URLByResolvingSymlinksInPath.URLByStandardizingPath.path;
+    for (NSURL *folder in (imported ? @[tmp,inbox] : @[inbox])) {
+        NSString *root = folder.URLByResolvingSymlinksInPath.URLByStandardizingPath.path;
+        if ([path hasPrefix:[root stringByAppendingString:@"/"]]) return YES;
+    }
+    return NO;
+}
 - (void)prepare:(NSURL *)url local:(BOOL)local {
     NSString *previous = self.input.text;
     self.cancelled = NO;
@@ -281,23 +352,37 @@ static UIImage *makeQR(NSString *code) {
     self.bar = [UIProgressView new];
     self.bar.progressTintColor = blue();
     [self.stack addArrangedSubview:self.bar];
-    self.status = [self label:@"Opening file…" style:UIFontTextStyleSubheadline];
+    self.status = [self label:[NSString stringWithFormat:@"Opening %@…", url.lastPathComponent] style:UIFontTextStyleSubheadline];
     [self button:@"Cancel" primary:NO action:@selector(cancel)];
     UIApplication.sharedApplication.idleTimerDisabled = YES;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        BOOL scoped = !local && [url startAccessingSecurityScopedResource];
-        NSFileCoordinator *coordinator = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
-        __block NSString *problem = @"Choose a file stored on this iPhone. Cloud-only files must be downloaded first.";
+        __block NSString *problem = nil;
         __block NSURL *out = nil;
-        [coordinator coordinateReadingItemAtURL:url options:0 error:nil byAccessor:^(NSURL *file) {
+        void (^read)(NSURL *) = ^(NSURL *file) {
             @autoreleasepool {
                 NSURL *written = nil;
                 problem = [self process:file output:&written];
                 out = written;
             }
-        }];
-        if (scoped) [url stopAccessingSecurityScopedResource];
-        if (local) [NSFileManager.defaultManager removeItemAtURL:url error:nil];
+        };
+        BOOL disposable = temporaryInput(url,local);
+        if (local || disposable) {
+            // Import mode already gives us a stable local copy. No second
+            // coordination request or provider round trip is needed.
+            read(url);
+        } else {
+            BOOL scoped = [url startAccessingSecurityScopedResource];
+            NSFileCoordinator *coordinator = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
+            NSError *error = nil;
+            [coordinator coordinateReadingItemAtURL:url options:0 error:&error byAccessor:read];
+            if (scoped) [url stopAccessingSecurityScopedResource];
+            if (!out && error) problem = error.localizedDescription;
+        }
+        if (disposable) {
+            NSNumber *regular = nil;
+            [url getResourceValue:&regular forKey:NSURLIsRegularFileKey error:nil];
+            if (regular.boolValue) [NSFileManager.defaultManager removeItemAtURL:url error:nil];
+        }
         dispatch_async(dispatch_get_main_queue(), ^{
             UIApplication.sharedApplication.idleTimerDisabled = NO;
             if (self.cancelled || problem || !out) {
@@ -360,7 +445,7 @@ static bool progress(void *context, uint64_t done, uint64_t total) {
     if (![NSFileManager.defaultManager createDirectoryAtURL:folder withIntermediateDirectories:YES attributes:@{NSFileProtectionKey:NSFileProtectionComplete} error:nil])
         return @"Unable to create a temporary folder.";
     FILE *source = fopen(file.fileSystemRepresentation, "rb");
-    if (!source) return @"The file could not be opened. Check that it is available offline.";
+    if (!source) return @"Couldn’t read the file. Save a local copy in On My iPhone and try again.";
     NSString *bad = @"The code is incomplete or damaged. Check the characters and their case, then try again.";
     NSString *space = @"Unable to read or write the whole file. Check free space and try again.";
     NSString *name = @"TransferMate.txt";
@@ -509,6 +594,10 @@ static bool progress(void *context, uint64_t done, uint64_t total) {
     self.window.rootViewController = [TransferController new];
     [self.window makeKeyAndVisible];
     return YES;
+}
+- (BOOL)application:(UIApplication *)app openURL:(NSURL *)url options:(NSDictionary<UIApplicationOpenURLOptionsKey,id> *)options {
+    TransferController *controller = (TransferController *)self.window.rootViewController;
+    return [controller receiveFile:url];
 }
 @end
 

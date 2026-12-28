@@ -12,6 +12,11 @@ app="$PWD/build/Simulator.app"
 mkdir -p "$app"
 python3 Scripts/dependencies.py bundle "$app/Glyph.js"
 cp App/Info.plist "$app/Info.plist"
+# Publish the simulator-only fixture directory to the local Files provider.
+# These settings are never copied into the IPA or the UI-test subject.
+plutil -replace CFBundleDisplayName -string TMFixtures "$app/Info.plist"
+plutil -replace LSSupportsOpeningDocumentsInPlace -bool true "$app/Info.plist"
+plutil -insert UIFileSharingEnabled -bool true "$app/Info.plist"
 plutil -replace CFBundleSupportedPlatforms.0 -string iPhoneSimulator "$app/Info.plist"
 cp -R build/Payload/TransferMate.app/Launch.storyboardc "$app/"
 sdk=$(xcrun --sdk iphonesimulator --show-sdk-path)
@@ -24,12 +29,15 @@ xcrun simctl bootstatus "$device" -b
 xcrun simctl install "$device" "$app"
 bundle=com.srgtcauliflour.TransferMate
 data=$(xcrun simctl get_app_container "$device" "$bundle" data)
+rm -f "$data/Documents/smoke.txt" "$data/Documents/hello.txt"
 xcrun simctl launch "$device" "$bundle"
 for i in {1..60}; do
     if test -f "$data/Documents/smoke.txt"; then
         cat "$data/Documents/smoke.txt"
         grep -qx PASS "$data/Documents/smoke.txt"
-        exit
+        test -s "$data/Documents/hello.txt"
+        printf '%s' "$device" > build/simulator-id
+        exit 0
     fi
     sleep 1
 done
