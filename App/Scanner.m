@@ -1,5 +1,6 @@
 #import "Scanner.h"
 #import "Glyph.h"
+#import "Volumes.h"
 #import <AVFoundation/AVFoundation.h>
 
 @interface Scanner () <AVCaptureMetadataOutputObjectsDelegate, AVCaptureVideoDataOutputSampleBufferDelegate>
@@ -11,6 +12,8 @@
 @property(nonatomic,strong) dispatch_queue_t processing;
 @property(nonatomic,strong) Glyph *reader;
 @property(nonatomic) BOOL collecting;
+@property(nonatomic,strong) Volumes *volumes;
+@property(nonatomic,strong) UIButton *cancelButton;
 @end
 
 @implementation Scanner
@@ -43,6 +46,12 @@
     cancel.titleLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
     [cancel addTarget:self action:@selector(cancel) forControlEvents:UIControlEventTouchUpInside];
     [self.view addSubview:cancel];
+    self.cancelButton = cancel;
+    self.volumes = [Volumes new];
+    if (self.volumes.total) {
+        self.hint.text = self.volumes.summary;
+        [cancel setTitle:@"Pause scan" forState:UIControlStateNormal];
+    }
     UILayoutGuide *guide = self.view.safeAreaLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[
         [self.hint.topAnchor constraintEqualToAnchor:guide.topAnchor constant:12],
@@ -112,7 +121,12 @@
 }
 - (void)cancel {
     self.closed = YES;
-    [self dismissViewControllerAnimated:YES completion:nil];
+    // Wait for an in-flight disk write before reloading the home screen.
+    dispatch_async(self.processing, ^{
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self dismissViewControllerAnimated:YES completion:self.onStop];
+        });
+    });
 }
 - (void)metadataOutput:(AVCaptureMetadataOutput *)output didOutputMetadataObjects:(NSArray<__kindof AVMetadataObject *> *)objects fromConnection:(AVCaptureConnection *)connection {
     if (self.closed || self.collecting) return;
@@ -152,9 +166,21 @@
         NSData *payload = [self.reader readRGBA:pixels width:side height:side];
         NSString *issue = self.reader.issue;
         NSUInteger got = self.reader.received, count = self.reader.count;
-        if (!payload && !issue && !got && !before) return;
+        BOOL multipart = payload.length>=3 && !memcmp(payload.bytes,"TG2",3);
+        if (multipart) {
+            issue = [self.volumes accept:payload];
+            payload = nil;
+        }
+        if (!payload && !issue && !got && !before && !multipart) return;
+        BOOL complete = self.volumes.complete;
+        NSString *summary = self.volumes.total ? self.volumes.summary : nil;
         dispatch_async(dispatch_get_main_queue(), ^{
             if (self.closed) return;
+            if (complete) {
+                self.closed = YES;
+                [self dismissViewControllerAnimated:YES completion:self.onVolumes];
+                return;
+            }
             if (payload) {
                 self.closed = YES;
                 void (^callback)(NSData *) = self.onGlyph;
@@ -162,6 +188,12 @@
                 return;
             }
             self.collecting = got > 0;
+            if (summary) {
+                [self.cancelButton setTitle:@"Pause scan" forState:UIControlStateNormal];
+                self.hint.text = issue ?: (got ? [NSString stringWithFormat:@"%@\n%lu of %lu frames",
+                    summary,(unsigned long)got,(unsigned long)count] : summary);
+                return;
+            }
             self.hint.text = issue ?: [NSString stringWithFormat:@"\n%lu of %lu frames · Keep scanning\n",
                 (unsigned long)got,(unsigned long)count];
         });

@@ -385,3 +385,123 @@ TMStatus glyph_unpack(const uint8_t *p, size_t size, FILE *code) {
     return fputs("TM2.",code)!=EOF && encodeBytes(&s,p+headerSize,size-headerSize) &&
            emitGroup(&s) && flushText(&s) && !fflush(code) ? TM_OK : TM_IO;
 }
+
+// TG2 serializes the mode, binary length, zero-based part number, optional
+// TC size digits and the SHA-256 of the entire canonical text in every part.
+static unsigned tg_prefix(unsigned mode) { return mode ? 9 + 8 * mode : 4; }
+static uint64_t tg_bytes(uint64_t length, unsigned mode) {
+    if (mode > 2 || length <= tg_prefix(mode) || length > 2 * TG2_MAX) return 0;
+    uint64_t digits = length - tg_prefix(mode);
+    uint64_t bytes = digits * 4 / 5;
+    return digits % 5 == 1 || bytes > TG2_MAX ? 0 : bytes;
+}
+uint32_t tg_parts(uint64_t length, unsigned mode) {
+    return (uint32_t)((tg_bytes(length, mode) + TG2_BODY - 1) / TG2_BODY);
+}
+uint64_t tg_text_length(const TGPlan *p) {
+    return tg_prefix(p->mode) + (p->bytes * 5 + 3) / 4;
+}
+size_t tg_size(const TGPlan *p, uint32_t index) {
+    uint64_t offset = (uint64_t)index * TG2_BODY;
+    if (offset >= p->bytes) return 0;
+    uint64_t left = p->bytes - offset;
+    return TG2_HEADER + (left < TG2_BODY ? (size_t)left : TG2_BODY);
+}
+
+static TMStatus tg_hash(FILE *code, uint64_t length, uint8_t digest[32],
+                        TMProgress tick, void *ctx) {
+    uint8_t buf[65536];
+    Hash hash;
+    initHash(&hash);
+    if (fseeko(code,0,SEEK_SET)) return TM_IO;
+    for (uint64_t pos = 0; pos < length;) {
+        if (tick && !tick(ctx,pos,length)) return TM_CANCELLED;
+        size_t n = length-pos > sizeof buf ? sizeof buf : (size_t)(length-pos);
+        if (fread(buf,1,n,code)!=n) return ferror(code) ? TM_IO : TM_INVALID;
+        updateHash(&hash,buf,(unsigned)n);
+        pos += n;
+    }
+    if (fgetc(code)!=EOF || ferror(code)) return TM_INVALID;
+    endHash(digest,&hash);
+    return TM_OK;
+}
+
+TMStatus tg_plan(FILE *code, TGPlan *p, TMProgress tick, void *ctx) {
+    *p = (TGPlan){0};
+    if (fseeko(code,0,SEEK_END)) return TM_IO;
+    off_t length = ftello(code);
+    if (length < 0 || fseeko(code,0,SEEK_SET)) return TM_IO;
+    uint8_t prefix[4];
+    if (fread(prefix,1,4,code)!=4) return TM_INVALID;
+    p->mode = !memcmp(prefix,"TC1.",4) ? 1 : !memcmp(prefix,"TC2.",4) ? 2 : 0;
+    if (p->mode) {
+        unsigned n = 8*p->mode;
+        uint8_t suffix[5];
+        if (fread(p->digits,1,n,code)!=n || !hexSize(p->digits) ||
+            (n==16 && !hexSize(p->digits+8)) ||
+            fread(suffix,1,5,code)!=5 || memcmp(suffix,".TM2.",5)) return TM_INVALID;
+    } else if (memcmp(prefix,"TM2.",4)) return TM_INVALID;
+    p->bytes = tg_bytes(length,p->mode);
+    p->parts = tg_parts(length,p->mode);
+    if (!p->parts) return TM_LIMIT;
+    return tg_hash(code,length,p->digest,tick,ctx);
+}
+
+TMStatus tg_pack(FILE *code, const TGPlan *p, uint32_t index, uint8_t *packet) {
+    size_t size = tg_size(p,index);
+    if (!size) return TM_LIMIT;
+    memcpy(packet,"TG2",3);
+    packet[3] = (uint8_t)p->mode;
+    for (unsigned i=0;i<8;i++) packet[4+i] = (uint8_t)(p->bytes >> (8*i));
+    for (unsigned i=0;i<4;i++) packet[12+i] = (uint8_t)(index >> (8*i));
+    memcpy(packet+16,p->digits,16);
+    memcpy(packet+32,p->digest,32);
+    uint64_t pos = tg_prefix(p->mode) + (uint64_t)index * (TG2_BODY/4*5);
+    if (fseeko(code,(off_t)pos,SEEK_SET)) return TM_IO;
+    TextStream s = { .file=code, .compact=true };
+    if (!decodeBytes(&s,packet+TG2_HEADER,size-TG2_HEADER) || s.count ||
+        (index+1==p->parts && nextChar(&s)!=EOF)) return TM_INVALID;
+    return ferror(code) ? TM_IO : TM_OK;
+}
+
+TMStatus tg_parse(const uint8_t *packet, size_t size, TGPlan *p, uint32_t *index) {
+    if (size<=TG2_HEADER || size>TG2_PACKET || memcmp(packet,"TG2",3) || packet[3]>2)
+        return TM_INVALID;
+    *p = (TGPlan){ .mode=packet[3] };
+    for (unsigned i=0;i<8;i++) p->bytes |= (uint64_t)packet[4+i] << (8*i);
+    if (!p->bytes || p->bytes>TG2_MAX) return TM_LIMIT;
+    p->parts = tg_parts(tg_text_length(p),p->mode);
+    *index = 0;
+    for (unsigned i=0;i<4;i++) *index |= (uint32_t)packet[12+i] << (8*i);
+    if (size!=tg_size(p,*index)) return TM_INVALID;
+    memcpy(p->digits,packet+16,16);
+    for (unsigned i=0;i<8*p->mode;i+=8) if (!hexSize(p->digits+i)) return TM_INVALID;
+    for (unsigned i=8*p->mode;i<16;i++) if (p->digits[i]) return TM_INVALID;
+    memcpy(p->digest,packet+32,32);
+    return TM_OK;
+}
+
+TMStatus tg_write(FILE *code, const TGPlan *p, const uint8_t *packet, size_t size) {
+    TGPlan incoming;
+    uint32_t index;
+    if (tg_parse(packet,size,&incoming,&index)!=TM_OK || incoming.mode!=p->mode ||
+        incoming.bytes!=p->bytes || memcmp(incoming.digits,p->digits,16) ||
+        memcmp(incoming.digest,p->digest,32)) return TM_INVALID;
+    uint64_t pos = index ? tg_prefix(p->mode) + (uint64_t)index * (TG2_BODY/4*5) : 0;
+    if (fseeko(code,(off_t)pos,SEEK_SET)) return TM_IO;
+    if (!index) {
+        int n = 8*p->mode;
+        if (n && fprintf(code,"TC%u.%.*s.",p->mode,n,(const char *)p->digits)!=5+n) return TM_IO;
+        if (fputs("TM2.",code)==EOF) return TM_IO;
+    }
+    TextStream s = { .file=code };
+    return encodeBytes(&s,packet+TG2_HEADER,size-TG2_HEADER) && emitGroup(&s) &&
+           flushText(&s) && !fflush(code) ? TM_OK : TM_IO;
+}
+
+TMStatus tg_verify(FILE *code, const TGPlan *p, TMProgress tick, void *ctx) {
+    uint8_t digest[32];
+    TMStatus status = tg_hash(code,tg_text_length(p),digest,tick,ctx);
+    if (status!=TM_OK) return status;
+    return memcmp(digest,p->digest,32) ? TM_INVALID : TM_OK;
+}

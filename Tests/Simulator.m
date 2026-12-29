@@ -78,6 +78,46 @@
                 ![input isEqual:[NSData dataWithContentsOfURL:original]]) return err ?: @"Wrong output";
         }
     }
+    [vc home];
+    [Volumes discard];
+    NSURL *file = [NSURL fileURLWithPath:[documents stringByAppendingPathComponent:@"parts.bin"]];
+    NSMutableData *input = [NSMutableData dataWithLength:TG2_BODY+128];
+    arc4random_buf(input.mutableBytes,input.length);
+    if (![input writeToURL:file atomically:YES]) return @"Multipart input failed";
+    NSURL *url = nil;
+    vc.restoring = NO;
+    NSString *err = [vc process:file output:&url];
+    if (err || !url) return err ?: @"No multipart code";
+    FILE *text = fopen(url.fileSystemRepresentation,"rb");
+    TGPlan plan;
+    if (!text || tg_plan(text,&plan,NULL,NULL)!=TM_OK || plan.parts!=2) return @"Wrong part count";
+    Volumes *job = [Volumes new];
+    for (int i=1;i>=0;i--) {
+        NSMutableData *packet = [NSMutableData dataWithLength:tg_size(&plan,i)];
+        if (tg_pack(text,&plan,i,packet.mutableBytes)!=TM_OK) return @"Part packing failed";
+        if (i==1) {
+            Glyph *sender = [Glyph new], *reader = [Glyph new];
+            if (![sender start:packet] || sender.count!=1) return @"Part rendering failed";
+            NSData *scanned = [self receiveImage:[sender frame:0] reader:reader];
+            if (![scanned isEqual:packet] || [job accept:scanned]) return @"Part capture failed";
+            job = [Volumes new];
+            if (job.saved!=1 || job.complete || job.missing!=0) return @"Progress reload failed";
+            ((uint8_t *)packet.mutableBytes)[32]^=1;
+            if (![job accept:packet]) return @"Foreign part accepted";
+            ((uint8_t *)packet.mutableBytes)[32]^=1;
+        }
+        if ([job accept:packet] || job.saved!=(uint32_t)(2-i)) return @"Part write failed";
+    }
+    fclose(text);
+    [vc home];
+    vc.incoming = [Volumes new];
+    vc.restoring = YES;
+    NSURL *restored = nil;
+    err = [vc process:vc.incoming.codeURL output:&restored];
+    if (err || ![restored.lastPathComponent isEqual:@"parts.bin"] ||
+        ![input isEqual:[NSData dataWithContentsOfURL:restored]]) return err ?: @"Multipart restore failed";
+    [vc done];
+    if ([Volumes new].total) return @"Saved parts retained after Done";
     return @"PASS";
 }
 + (void)waitForShare:(TransferController *)vc report:(NSString *)report attempts:(int)n {

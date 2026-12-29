@@ -34,3 +34,22 @@ for (const file of ['compact','multi','chunked','groups']) {
   console.log('PASS CauliGlyph',file,count,'frames including repairs, recovered',final.recovered)
 }
 assert.equal(context.tmRead(new Uint8Array(448*448*4),448,448),null)
+// Switch away from a missed part, recover a different one with CP1,
+// ignore its remaining repair frames and replay the missing part.
+const parts = [0,1].map(i=>{
+  const packet = crypto.randomBytes(80*2260)
+  packet.write('TG2')
+  packet.writeUInt32LE(i,12)
+  return packet
+})
+context.tmStart(parts[0],digest(parts[0]))
+read(0)
+for (const packet of parts.reverse()) {
+  assert.equal(context.tmStart(packet,digest(packet)),96)
+  let final
+  for(let i=1;i<=80;i++) final=read(i)
+  assert.deepEqual(Buffer.from(final.bytes),packet)
+  const img=context.tmFrame(81)
+  assert.equal(context.tmRead(img.data,img.width,img.height),null)
+}
+console.log('PASS CauliGlyph TG2 part changes, missing frames and replay')

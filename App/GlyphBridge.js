@@ -2,7 +2,7 @@
 // payload digest with CommonCrypto before the app interprets any bytes.
 (function (root, glyph) {
     'use strict';
-    let packet, key, order, rx = new glyph.Assembly();
+    let packet, key, order, lastPart, rx = new glyph.Assembly();
     root.tmStart = function (bytes, digest) {
         if (!bytes.length || bytes.length > glyph.MAX || digest.length !== 16) throw Error('Invalid payload');
         packet = bytes;
@@ -32,6 +32,13 @@
             return null;
         }
         if (f.size < 5 || f.size > glyph.MAX) return null;
+        // A TG2 part fits one CP1 group. Discard trailing repairs once
+        // that part has completed, and let the next group start even if
+        // the camera missed the end of the previous one.
+        if (lastPart && f.parity && glyph.equal(lastPart,f.id)) return null;
+        if (rx.first && !glyph.equal(rx.first.id,f.id) &&
+            rx.first.size<=80*glyph.capacity(3) && f.size<=80*glyph.capacity(3))
+            rx = new glyph.Assembly();
         try {
             rx.ingest(f);
         } catch (e) {
@@ -44,6 +51,7 @@
             const cap = glyph.capacity(f.depth);
             for (const [i,piece] of rx.parts) bytes.set(piece,i*cap);
             status.bytes = bytes;
+            if (bytes[0]===84 && bytes[1]===71 && bytes[2]===50) lastPart=f.id;
             rx = new glyph.Assembly();
         }
         return status;

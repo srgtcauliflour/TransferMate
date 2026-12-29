@@ -6,7 +6,7 @@ mkdir -p build
 python3 Scripts/dependencies.py bundle build/Glyph.js
 libs=(-lcrypto)
 if [[ "$(uname)" == Darwin ]]; then libs=(-lcompression); fi
-for test in Tests/codec_test.c "$core/tests/transfermate.c" "$core/tests/large.c" Tests/optical.c; do
+for test in Tests/codec_test.c "$core/tests/transfermate.c" "$core/tests/large.c" Tests/optical.c Tests/volumes.c; do
   cc -Wall -Wextra -O2 -fsanitize=address,undefined "$test" "${codec[@]}" "${libs[@]}" -o build/tests
   build/tests
 done

@@ -3,6 +3,7 @@
 #import <CoreImage/CoreImage.h>
 #import "Transfer.h"
 #import "Glyph.h"
+#import "Volumes.h"
 #import "Scanner.h"
 #import <AVFoundation/AVFoundation.h>
 
@@ -56,6 +57,8 @@ static UIImage *makeQR(NSString *code) {
 @property(nonatomic) BOOL restoring;
 @property(nonatomic) BOOL useCore;
 @property(nonatomic) NSUInteger payloadSize;
+@property(nonatomic) uint32_t parts;
+@property(nonatomic,strong) Volumes *incoming;
 @property(atomic) BOOL cancelled;
 @property(nonatomic) CFTimeInterval lastUpdate;
 @end
@@ -146,6 +149,8 @@ static UIImage *makeQR(NSString *code) {
     self.result = nil;
     self.useCore = NO;
     self.payloadSize = 0;
+    self.parts = 0;
+    self.incoming = nil;
     [self startPage:@"TransferMate" detail:@"Choose a file below or share it from Files to TransferMate. Both phones can stay offline."];
     [self label:@"Send a file" style:UIFontTextStyleTitle2];
     UIButton *open = [self button:@"Choose file for TransferMate 0.3+" primary:YES action:@selector(choose:)];
@@ -154,6 +159,12 @@ static UIImage *makeQR(NSString *code) {
     legacy.tag = 2;
     [self.stack setCustomSpacing:24 afterView:legacy];
     [self label:@"Receive a file" style:UIFontTextStyleTitle2];
+    Volumes *saved = [Volumes new];
+    if (saved.total) {
+        [self label:saved.summary style:UIFontTextStyleSubheadline];
+        if (saved.complete) [self button:@"Restore saved parts" primary:YES action:@selector(restoreParts)];
+        [self button:@"Discard saved parts" primary:NO action:@selector(discardParts)];
+    }
     [self button:@"Scan QR or CauliGlyph" primary:YES action:@selector(scan)];
     [self button:@"Open a text file" primary:NO action:@selector(choose:)];
     self.input = [UITextView new];
@@ -210,6 +221,22 @@ static UIImage *makeQR(NSString *code) {
 - (void)cameraDenied {
     [self message:@"Camera access is off" detail:@"Allow camera access for TransferMate in iPhone Settings to scan. You can still enter a code or open a text file."];
 }
+- (void)discardParts {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Discard saved parts?"
+        message:@"You’ll need to scan these parts again." preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Discard" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+        [Volumes discard];
+        [self home];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+- (void)restoreParts {
+    self.incoming = [Volumes new];
+    if (!self.incoming.complete) { [self home]; return; }
+    self.restoring = YES;
+    [self prepare:self.incoming.codeURL local:YES];
+}
 - (void)showScanner {
     Scanner *scanner = [Scanner new];
     scanner.modalPresentationStyle = UIModalPresentationFullScreen;
@@ -219,6 +246,12 @@ static UIImage *makeQR(NSString *code) {
         controller.input.text = code;
         [controller pasted];
     };
+    scanner.onStop = ^{
+        NSString *previous = weakSelf.input.text;
+        [weakSelf home];
+        weakSelf.input.text = previous;
+    };
+    scanner.onVolumes = ^{ [weakSelf restoreParts]; };
     scanner.onGlyph = ^(NSData *payload) { [weakSelf restoreGlyph:payload]; };
     [self presentViewController:scanner animated:YES completion:nil];
 }
@@ -247,6 +280,7 @@ static UIImage *makeQR(NSString *code) {
     GlyphPlayer *player = [GlyphPlayer new];
     player.codeURL = self.result;
     player.payloadSize = self.payloadSize;
+    player.parts = self.parts;
     player.modalPresentationStyle = UIModalPresentationFullScreen;
     [self presentViewController:player animated:YES completion:nil];
 }
@@ -454,6 +488,14 @@ static bool progress(void *context, uint64_t done, uint64_t total) {
     const uint64_t reserve = 16u*1024u*1024u;
     TMInfo info = {0};
     if (self.restoring) {
+        if (self.incoming) {
+            TMStatus checked = [self.incoming verify:source progress:progress context:(__bridge void *)self];
+            if (checked!=TM_OK) {
+                fclose(source);
+                return checked==TM_INVALID ? @"The saved transfer failed its checksum. Discard the saved parts and scan again." : space;
+            }
+            rewind(source);
+        }
         if (cc_tm_inspect(source, &info) != TM_OK) { fclose(source); return bad; }
         rewind(source);
         name = [NSString stringWithUTF8String:info.name];
@@ -520,7 +562,15 @@ static bool progress(void *context, uint64_t done, uint64_t total) {
                 [NSString stringWithFormat:@"Show CauliGlyph · %lu frames",(unsigned long)frames];
             [self button:title primary:YES action:@selector(playGlyph)];
         } else if (self.useCore) {
-            [self label:@"This code exceeds the 16 MiB optical limit. Save the text file instead." style:UIFontTextStyleSubheadline];
+            self.parts = tg_parts(length.unsignedLongLongValue,mode);
+            if (self.parts) {
+                [self button:[NSString stringWithFormat:@"Show CauliGlyph · %u parts",self.parts]
+                    primary:YES action:@selector(playGlyph)];
+                unsigned minutes = (unsigned)(((uint64_t)(self.parts-1)*24+59)/60);
+                [self label:[NSString stringWithFormat:@"Both phones need 0.4+. About %u h %02u min per pass at 4 fps, plus rendering and retries. The receiver saves completed parts. Use Go to part to replay a gap.",minutes/60,minutes%60] style:UIFontTextStyleSubheadline];
+            } else {
+                [self label:@"Above the 65 GiB optical payload limit. Save the text file instead." style:UIFontTextStyleSubheadline];
+            }
         }
         if (length && length.unsignedLongLongValue <= inlineLimit) {
             self.code = [NSString stringWithContentsOfURL:self.result encoding:NSASCIIStringEncoding error:nil];
@@ -566,7 +616,11 @@ static bool progress(void *context, uint64_t done, uint64_t total) {
             }
         }
     }
-    [self button:@"Done" primary:NO action:@selector(home)];
+    [self button:@"Done" primary:NO action:@selector(done)];
+}
+- (void)done {
+    if (self.incoming) [Volumes discard];
+    [self home];
 }
 - (void)copyCode:(UIButton *)sender {
     [UIPasteboard.generalPasteboard setItems:@[@{@"public.utf8-plain-text":self.code}]

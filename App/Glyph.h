@@ -1,6 +1,6 @@
 #import <UIKit/UIKit.h>
 
-// Use one serial queue per instance. Bytes in both directions are TG1.
+// Use one serial queue per instance. Bytes in both directions are TG1 or one TG2 part.
 @interface Glyph : NSObject
 @property(nonatomic, readonly) NSUInteger received;
 @property(nonatomic, readonly) NSUInteger count;
@@ -13,4 +13,5 @@
 @interface GlyphPlayer : UIViewController
 @property(nonatomic,strong) NSURL *codeURL;
 @property(nonatomic) NSUInteger payloadSize;
+@property(nonatomic) uint32_t parts;
 @end

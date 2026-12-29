@@ -7,11 +7,20 @@
 @property(nonatomic,strong) UIImageView *symbol;
 @property(nonatomic,strong) UILabel *hint;
 @property(nonatomic,strong) UIButton *pause;
-@property(nonatomic) BOOL playing, closed, busy;
+@property(nonatomic) BOOL playing, busy, fast;
+@property(atomic) BOOL closed;
+@property(nonatomic) uint32_t part, generation;
+@property(nonatomic,strong) UIButton *jump, *speed;
 @property(nonatomic) NSUInteger next, count;
 @end
 
-@implementation GlyphPlayer
+@implementation GlyphPlayer {
+    TGPlan _plan;
+    uint32_t _loaded;
+}
+static bool stillOpen(void *context, uint64_t pos, uint64_t length) {
+    return !((__bridge GlyphPlayer *)context).closed;
+}
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.view.backgroundColor = UIColor.whiteColor;
@@ -35,7 +44,22 @@
     UIButton *close = [UIButton buttonWithType:UIButtonTypeSystem];
     [close setTitle:@"Close" forState:UIControlStateNormal];
     [close addTarget:self action:@selector(close) forControlEvents:UIControlEventTouchUpInside];
-    UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[self.pause,close]];
+    NSMutableArray *buttons = [NSMutableArray arrayWithObject:self.pause];
+    if (self.parts) {
+        self.jump = [UIButton buttonWithType:UIButtonTypeSystem];
+        [self.jump setTitle:@"Go to part" forState:UIControlStateNormal];
+        self.jump.titleLabel.adjustsFontSizeToFitWidth = YES;
+        [self.jump addTarget:self action:@selector(jumpToPart) forControlEvents:UIControlEventTouchUpInside];
+        self.jump.enabled = NO;
+        [buttons addObject:self.jump];
+        self.speed = [UIButton buttonWithType:UIButtonTypeSystem];
+        [self.speed setTitle:@"4 fps" forState:UIControlStateNormal];
+        self.speed.accessibilityHint = @"Switch between four and eight frames per second";
+        [self.speed addTarget:self action:@selector(rate) forControlEvents:UIControlEventTouchUpInside];
+        [buttons addObject:self.speed];
+    }
+    [buttons addObject:close];
+    UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:buttons];
     row.distribution = UIStackViewDistributionFillEqually;
     row.translatesAutoresizingMaskIntoConstraints = NO;
     row.tintColor = [UIColor colorWithRed:.04 green:.29 blue:.75 alpha:1];
@@ -60,16 +84,22 @@
     UIApplication.sharedApplication.idleTimerDisabled = YES;
     dispatch_async(self.queue, ^{
         @autoreleasepool {
-            NSMutableData *packet = [NSMutableData dataWithLength:self.payloadSize];
             FILE *f = fopen(self.codeURL.fileSystemRepresentation,"rb");
-            BOOL ok = f && glyph_pack(f,packet.mutableBytes,packet.length)==TM_OK;
-            if (f) fclose(f);
+            BOOL ok = NO;
             self.sender = [Glyph new];
-            ok = ok && [self.sender start:packet];
+            if (f && self.parts) {
+                ok = tg_plan(f,&self->_plan,stillOpen,(__bridge void *)self)==TM_OK &&
+                     self->_plan.parts==self.parts && self.sender;
+            } else if (f) {
+                NSMutableData *packet = [NSMutableData dataWithLength:self.payloadSize];
+                ok = glyph_pack(f,packet.mutableBytes,packet.length)==TM_OK && [self.sender start:packet];
+            }
+            if (f) fclose(f);
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (self.closed) return;
                 if (!ok) { self.hint.text = @"Couldn’t prepare frames. Save the text instead."; return; }
-                self.count = self.sender.count;
+                self.count = self.parts ? 96 : self.sender.count;
+                self.jump.enabled = YES;
                 self.playing = YES;
                 self.pause.enabled = self.count > 1;
                 self.pause.hidden = self.count == 1;
@@ -77,6 +107,50 @@
             });
         }
     });
+}
+- (void)rate {
+    self.fast = !self.fast;
+    [self.speed setTitle:self.fast ? @"8 fps" : @"4 fps" forState:UIControlStateNormal];
+}
+- (void)jumpToPart {
+    BOOL resume = self.playing;
+    self.playing = NO;
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Go to part"
+        message:[NSString stringWithFormat:@"Enter the number needed by the receiver (1–%u).",self.parts]
+        preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
+        field.keyboardType = UIKeyboardTypeNumberPad;
+    }];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:^(UIAlertAction *a) {
+        self.playing = resume;
+        [self advance];
+    }]];
+    __weak UIAlertController *weakAlert = alert;
+    [alert addAction:[UIAlertAction actionWithTitle:@"Play" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        NSInteger target = weakAlert.textFields.firstObject.text.integerValue;
+        if (target>=1 && target<=self.parts) {
+            self.generation++;
+            self.part = (uint32_t)target-1;
+            self.next = 0;
+            self.playing = YES;
+            [self.pause setTitle:@"Pause" forState:UIControlStateNormal];
+        } else {
+            self.playing = resume;
+        }
+        [self advance];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+// Called only on the playback queue. The JS engine retains one part.
+- (BOOL)loadPart:(uint32_t)part {
+    if (!self.parts || _loaded==part+1) return YES;
+    NSMutableData *data = [NSMutableData dataWithLength:tg_size(&_plan,part)];
+    FILE *f = fopen(self.codeURL.fileSystemRepresentation,"rb");
+    BOOL ok = f && tg_pack(f,&_plan,part,data.mutableBytes)==TM_OK;
+    if (f) fclose(f);
+    if (!ok || ![self.sender start:data]) return NO;
+    _loaded=part+1;
+    return YES;
 }
 - (void)toggle {
     self.playing = !self.playing;
@@ -87,11 +161,18 @@
     if (!self.playing || self.closed || self.busy) return;
     self.busy = YES;
     NSUInteger index = self.next;
+    uint32_t part = self.part, generation = self.generation;
     dispatch_async(self.queue, ^{
         @autoreleasepool {
-            UIImage *image = [self.sender frame:index];
+            UIImage *image = [self loadPart:part] ? [self.sender frame:index] : nil;
+            NSUInteger count = self.sender.count;
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (self.closed) return;
+                if (generation!=self.generation) {
+                    self.busy=NO;
+                    [self advance];
+                    return;
+                }
                 if (!image) {
                     self.hint.text = @"Couldn’t display frame. Save the text instead.";
                     self.pause.enabled = NO;
@@ -99,12 +180,17 @@
                 }
                 if (self.playing) {
                     self.symbol.image = image;
-                    self.hint.text = [NSString stringWithFormat:@"Scan with TransferMate 0.3+  ·  %lu / %lu",
+                    self.count = count;
+                    self.hint.text = self.parts ?
+                        [NSString stringWithFormat:@"Part %u of %u · Frame %lu of %lu",part+1,self.parts,
+                         (unsigned long)index+1,(unsigned long)count] :
+                        [NSString stringWithFormat:@"Scan with TransferMate 0.3+  ·  %lu / %lu",
                                       (unsigned long)index+1,(unsigned long)self.count];
                     self.next = (index+1)%self.count;
+                    if (self.parts && !self.next) self.part = (part+1)%self.parts;
                 }
-                if (self.count > 1) {
-                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC/4),dispatch_get_main_queue(),^{
+                if (self.parts || self.count > 1) {
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC/(self.fast ? 8 : 4)),dispatch_get_main_queue(),^{
                         self.busy = NO;
                         [self advance];
                     });

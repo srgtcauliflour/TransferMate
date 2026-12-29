@@ -20,4 +20,22 @@ TMStatus tm_decode(FILE *source, FILE *output, TMInfo *info, uint64_t limit,
 size_t glyph_size(size_t codeLength, unsigned mode);
 TMStatus glyph_pack(FILE *code, uint8_t *out, size_t size);
 TMStatus glyph_unpack(const uint8_t *payload, size_t size, FILE *code);
+// TG2 splits the Base85 body into independent groups of 80 CauliGlyph frames.
+// All offsets are 64-bit. Only a single group is decoded into memory at once.
+#define TG2_MAX (UINT64_C(65) << 30)
+enum { TG2_HEADER = 64, TG2_PACKET = 80 * 2260, TG2_BODY = TG2_PACKET - TG2_HEADER };
+typedef struct {
+    uint64_t bytes;
+    uint32_t parts;
+    unsigned mode;
+    uint8_t digits[16], digest[32];
+} TGPlan;
+uint32_t tg_parts(uint64_t textLength, unsigned mode);
+size_t tg_size(const TGPlan *plan, uint32_t index);
+uint64_t tg_text_length(const TGPlan *plan);
+TMStatus tg_plan(FILE *code, TGPlan *plan, TMProgress tick, void *context);
+TMStatus tg_pack(FILE *code, const TGPlan *plan, uint32_t index, uint8_t *packet);
+TMStatus tg_parse(const uint8_t *packet, size_t size, TGPlan *plan, uint32_t *index);
+TMStatus tg_write(FILE *code, const TGPlan *plan, const uint8_t *packet, size_t size);
+TMStatus tg_verify(FILE *code, const TGPlan *plan, TMProgress tick, void *context);
 #endif
