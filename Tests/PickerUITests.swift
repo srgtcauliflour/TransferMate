@@ -42,7 +42,13 @@ final class PickerUITests: XCTestCase {
             if current == previous && file.isHittable { break }
             previous = current
         }
-        file.tap()
+        // In icon mode the centre of a tall Files cell is on the name.
+        // Target the thumbnail itself. Compact list rows use a normal tap.
+        if file.frame.height > file.frame.width {
+            file.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)).tap()
+        } else {
+            file.tap()
+        }
         let ready = app.staticTexts["Code ready"]
         if !ready.waitForExistence(timeout: 4) {
             let open = app.buttons["Open"].firstMatch
