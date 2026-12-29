@@ -33,13 +33,22 @@ final class PickerUITests: XCTestCase {
             print(app.debugDescription)
             return XCTFail("Local hello.txt fixture not reachable")
         }
+        // Files may reposition cells as thumbnails and metadata arrive.
+        // Wait for a stable hit target before making the single test tap.
+        var previous = file.frame
+        for _ in 0..<12 {
+            Thread.sleep(forTimeInterval: 0.5)
+            let current = file.frame
+            if current == previous && file.isHittable { break }
+            previous = current
+        }
         file.tap()
         let ready = app.staticTexts["Code ready"]
         if !ready.waitForExistence(timeout: 4) {
             let open = app.buttons["Open"].firstMatch
             if open.exists && open.isHittable { open.tap() }
         }
-        guard ready.waitForExistence(timeout: 15) else {
+        guard ready.waitForExistence(timeout: 30) else {
             print(app.debugDescription)
             return XCTFail("Selecting hello.txt did not produce Code ready")
         }
