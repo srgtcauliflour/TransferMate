@@ -68,7 +68,9 @@
     self.preview.frame = self.view.bounds;
     AVCaptureConnection *c = self.preview.connection;
     if (c.isVideoOrientationSupported) {
-        UIInterfaceOrientation o = UIApplication.sharedApplication.statusBarOrientation;
+        UIInterfaceOrientation o;
+        if (@available(iOS 13, *)) o = self.view.window.windowScene.interfaceOrientation;
+        else o = UIApplication.sharedApplication.statusBarOrientation;
         if (o != UIInterfaceOrientationUnknown) c.videoOrientation = (AVCaptureVideoOrientation)o;
     }
 }

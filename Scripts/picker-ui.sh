@@ -12,6 +12,11 @@ if ! ruby -rxcodeproj -e 'exit 0'; then
     gem install xcodeproj -v 1.27.0 --no-document
 fi
 ruby Scripts/picker-ui.rb
+diagnose() {
+    xcrun simctl spawn "$device" log show --last 5m --style compact \
+        --predicate '(process == "PickerHost" OR process == "DocumentManager" OR process == "fileproviderd") AND (messageType == error OR messageType == fault)' | tail -80 || true
+}
+trap diagnose ERR
 xcodebuild -project build/Picker.xcodeproj -scheme Picker -destination "platform=iOS Simulator,id=$device" \
     -derivedDataPath build/DerivedData -parallel-testing-enabled NO \
     -only-testing:PickerUITests/PickerUITests/testTapLocalFile test

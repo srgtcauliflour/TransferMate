@@ -7,11 +7,13 @@
 @implementation SmokeTest
 + (void)load {
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(launch:)
-                                                 name:UIApplicationDidFinishLaunchingNotification object:nil];
+                                                 name:UISceneDidActivateNotification object:nil];
 }
 + (void)launch:(NSNotification *)note {
+    if (![[((UIScene *)note.object) delegate] isKindOfClass:TransferScene.class]) return;
+    [NSNotificationCenter.defaultCenter removeObserver:self name:UISceneDidActivateNotification object:nil];
     dispatch_async(dispatch_get_main_queue(), ^{
-        AppDelegate *delegate = (AppDelegate *)UIApplication.sharedApplication.delegate;
+        TransferScene *delegate = (TransferScene *)[(UIScene *)note.object delegate];
         TransferController *vc = (TransferController *)delegate.window.rootViewController;
         [vc loadViewIfNeeded];
         NSString *sample = @"TM1.FAloZWxsby50eHQAQmVhbSBtZSB1cCwgU2NvdHR5IQqhzfUUDJqiSbm5xuoBo0Zw";
@@ -32,7 +34,7 @@
             [vc home];
             UIDocumentPickerViewController *picker = [vc importPicker];
             if (picker.delegate != vc || picker.allowsMultipleSelection ||
-                picker.documentPickerMode != UIDocumentPickerModeImport) return @"Not a single-file import picker";
+                picker.documentPickerMode != UIDocumentPickerModeOpen) return @"Not a single-file open picker";
             vc.activePicker = picker;
             [vc documentPickerWasCancelled:picker];
             if (vc.activePicker || !vc.input) return @"Picker cancellation failed";
@@ -180,12 +182,13 @@
         NSString *answer = [vc.code isEqualToString:@"TM2.Glgm#i+BChlk*/MVc,yhKj-6Tl\"X.ya'G\"(lk;CZ0AbVkEEb:976(\"lAs\"LG"] && makeQR(vc.code) ? [self integration:vc directory:documents] : @"Encode failed";
         if ([answer isEqual:@"PASS"]) {
             [vc home];
-            AppDelegate *delegate = (AppDelegate *)UIApplication.sharedApplication.delegate;
-            if ([delegate application:UIApplication.sharedApplication openURL:[NSURL fileURLWithPath:fixture] options:@{}]) {
-                [self waitForShare:vc report:report attempts:150];
-                return;
-            }
-            answer = @"Files open-in failed";
+            TransferScene *delegate = (TransferScene *)vc.view.window.windowScene.delegate;
+            // Stand-in for the system URL context. The scene, dispatch and
+            // coordinated read routes are the ones in the packaged app.
+            NSURLRequest *context = [NSURLRequest requestWithURL:[NSURL fileURLWithPath:fixture]];
+            [delegate scene:vc.view.window.windowScene openURLContexts:(id)[NSSet setWithObject:context]];
+            [self waitForShare:vc report:report attempts:150];
+            return;
         }
         [answer writeToFile:report atomically:YES encoding:NSUTF8StringEncoding error:nil];
         return;

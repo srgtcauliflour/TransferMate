@@ -287,12 +287,13 @@ static UIImage *makeQR(NSString *code) {
 - (UIDocumentPickerViewController *)importPicker {
     UIDocumentPickerViewController *picker;
     if (@available(iOS 14, *)) {
-        picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeData] asCopy:YES];
+        picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeData] asCopy:NO];
     } else {
         picker = [[UIDocumentPickerViewController alloc] initWithDocumentTypes:@[@"public.data"] inMode:UIDocumentPickerModeImport];
     }
     picker.allowsMultipleSelection = NO;
-    picker.modalPresentationStyle = UIModalPresentationFullScreen;
+    // Let Files use its system presentation and native selection controls.
+    if (@available(iOS 13, *)) picker.modalPresentationStyle = UIModalPresentationAutomatic;
     picker.delegate = self;
     return picker;
 }
@@ -317,7 +318,10 @@ static UIImage *makeQR(NSString *code) {
             [self message:@"No file received" detail:@"Pick a downloaded file in On My iPhone, or share it from Files to TransferMate."];
             return;
         }
-        [self prepare:url local:YES];
+        // Modern Files supplies a scoped URL. Only older import pickers
+        // supply an app-owned copy that may be removed after reading.
+        if (@available(iOS 14, *)) [self prepare:url local:NO];
+        else [self prepare:url local:YES];
     };
     if (picker.isBeingDismissed && picker.transitionCoordinator) {
         BOOL queued = [picker.transitionCoordinator animateAlongsideTransition:nil
@@ -644,6 +648,7 @@ static bool progress(void *context, uint64_t done, uint64_t total) {
 @end
 @implementation AppDelegate
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)options {
+    if (@available(iOS 13, *)) return YES;
     self.window = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
     self.window.rootViewController = [TransferController new];
     [self.window makeKeyAndVisible];
@@ -652,6 +657,32 @@ static bool progress(void *context, uint64_t done, uint64_t total) {
 - (BOOL)application:(UIApplication *)app openURL:(NSURL *)url options:(NSDictionary<UIApplicationOpenURLOptionsKey,id> *)options {
     TransferController *controller = (TransferController *)self.window.rootViewController;
     return [controller receiveFile:url];
+}
+@end
+
+// UIKit supplies a scene-specific window for presentation and Files on
+// iOS 13+. The app delegate still owns window and openURL on iOS 12.
+API_AVAILABLE(ios(13.0))
+@interface TransferScene : UIResponder <UIWindowSceneDelegate>
+@property(nonatomic,strong) UIWindow *window;
+@end
+@implementation TransferScene
+- (void)openFiles:(NSSet<UIOpenURLContext *> *)contexts {
+    TransferController *controller = (TransferController *)self.window.rootViewController;
+    for (UIOpenURLContext *context in contexts) {
+        if ([controller receiveFile:context.URL]) break;
+    }
+}
+- (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session
+      options:(UISceneConnectionOptions *)options {
+    if (![scene isKindOfClass:UIWindowScene.class]) return;
+    self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
+    self.window.rootViewController = [TransferController new];
+    [self.window makeKeyAndVisible];
+    [self openFiles:options.URLContexts];
+}
+- (void)scene:(UIScene *)scene openURLContexts:(NSSet<UIOpenURLContext *> *)contexts {
+    [self openFiles:contexts];
 }
 @end
 

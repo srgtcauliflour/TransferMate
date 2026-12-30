@@ -1,4 +1,4 @@
-# TransferMate 0.5.0
+# TransferMate 0.5.1
 
 Transfer files between offline iPhones using text, QR or a looping CauliGlyph colour display. No server, network connection, pairing or account is involved. The complete code or sequence carries the data. It is not encrypted. Only share with people who should have a copy.
 
@@ -34,11 +34,11 @@ The 0.5 receiver remembers up to eight additional unfinished small groups during
 
 On clear images, native code samples the calibrated 96 × 85 data grid. CauliGlyph checks and repairs the frame. If that path fails, the original pixels go through CauliGlyph’s full image recovery pipeline. Native rendering uses the installed CauliGlyph colour palette. The bundler exposes an optional frameData hook when present. Recheck this hook and the grid constants in Codec/Optics.h when updating CauliGlyph. The new optical tests compare native RGBA bytes with upstream raster output and verify rotated and dimmed frames.
 
-The receiver stores the reconstructed text in protected, backup-excluded Application Support. Only completed parts count. It verifies the whole code before decoding. If restoration runs out of space, free storage and tap **Restore saved parts**. Save the restored file before tapping **Done**, which deletes the saved parts. For incompressible data allow about 1.25 times the input size for the code, plus space for decoding and exporting. The sender also needs space for the Files import and compression trials.
+The receiver stores the reconstructed text in protected, backup-excluded Application Support. Only completed parts count. It verifies the whole code before decoding. If restoration runs out of space, free storage and tap **Restore saved parts**. Save the restored file before tapping **Done**, which deletes the saved parts. For incompressible data allow about 1.25 times the input size for the code, plus space for decoding and exporting. The sender also needs space for any Files staging and compression trials.
 
 ### File selection on iPhone
 
-The picker imports one temporary copy. Allow free space for that copy, especially with large files. Wait for **Creating code** and the filename, then **Code ready**. If a provider cannot deliver a file, try a fully downloaded file under **On My iPhone**. As a second send path, close the picker and use **Files → Share → TransferMate** while TransferMate is on its home screen. This sends the selected file to a 0.3+ receiver. To restore a text code instead, choose **Open a text file** inside TransferMate. The app does not request access to an entire folder.
+On iOS 14 and later, TransferMate reads the selected file under temporary security-scoped access, without asking Files to create another full import copy. The app opens the source read-only. iOS 12 and 13 use a temporary import copy. Wait for **Creating code** and the filename, then **Code ready**. If a provider cannot deliver a file, try a fully downloaded file under **On My iPhone**. As a second send path, close the picker and use **Files → Share → TransferMate** while TransferMate is on its home screen. This sends the selected file to a 0.3+ receiver. To restore a text code instead, choose **Open a text file** inside TransferMate. The app does not request access to an entire folder.
 
 ## What fits
 
