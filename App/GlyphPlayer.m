@@ -1,4 +1,5 @@
 #import "Glyph.h"
+#import <QuartzCore/QuartzCore.h>
 #import "Transfer.h"
 
 @interface GlyphPlayer ()
@@ -7,7 +8,9 @@
 @property(nonatomic,strong) UIImageView *symbol;
 @property(nonatomic,strong) UILabel *hint;
 @property(nonatomic,strong) UIButton *pause;
-@property(nonatomic) BOOL playing, busy, fast;
+@property(nonatomic) BOOL playing, busy;
+@property(nonatomic) NSUInteger fps;
+@property(nonatomic) CFTimeInterval shownAt;
 @property(atomic) BOOL closed;
 @property(nonatomic) uint32_t part, generation;
 @property(nonatomic,strong) UIButton *jump, *speed;
@@ -52,12 +55,13 @@ static bool stillOpen(void *context, uint64_t pos, uint64_t length) {
         [self.jump addTarget:self action:@selector(jumpToPart) forControlEvents:UIControlEventTouchUpInside];
         self.jump.enabled = NO;
         [buttons addObject:self.jump];
-        self.speed = [UIButton buttonWithType:UIButtonTypeSystem];
-        [self.speed setTitle:@"4 fps" forState:UIControlStateNormal];
-        self.speed.accessibilityHint = @"Switch between four and eight frames per second";
-        [self.speed addTarget:self action:@selector(rate) forControlEvents:UIControlEventTouchUpInside];
-        [buttons addObject:self.speed];
     }
+    self.fps = 4;
+    self.speed = [UIButton buttonWithType:UIButtonTypeSystem];
+    [self.speed setTitle:@"4 fps" forState:UIControlStateNormal];
+    self.speed.accessibilityHint = @"Cycle through 4, 8, 12 and 16 frames per second";
+    [self.speed addTarget:self action:@selector(rate) forControlEvents:UIControlEventTouchUpInside];
+    [buttons addObject:self.speed];
     [buttons addObject:close];
     UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:buttons];
     row.distribution = UIStackViewDistributionFillEqually;
@@ -103,14 +107,16 @@ static bool stillOpen(void *context, uint64_t pos, uint64_t length) {
                 self.playing = YES;
                 self.pause.enabled = self.count > 1;
                 self.pause.hidden = self.count == 1;
+                self.speed.hidden = self.count == 1;
                 [self advance];
             });
         }
     });
 }
 - (void)rate {
-    self.fast = !self.fast;
-    [self.speed setTitle:self.fast ? @"8 fps" : @"4 fps" forState:UIControlStateNormal];
+    self.fps = self.fps==16 ? 4 : self.fps+4;
+    [self.speed setTitle:[NSString stringWithFormat:@"%lu fps",(unsigned long)self.fps]
+                forState:UIControlStateNormal];
 }
 - (void)jumpToPart {
     BOOL resume = self.playing;
@@ -130,6 +136,7 @@ static bool stillOpen(void *context, uint64_t pos, uint64_t length) {
         NSInteger target = weakAlert.textFields.firstObject.text.integerValue;
         if (target>=1 && target<=self.parts) {
             self.generation++;
+            self.shownAt = 0;
             self.part = (uint32_t)target-1;
             self.next = 0;
             self.playing = YES;
@@ -157,44 +164,40 @@ static bool stillOpen(void *context, uint64_t pos, uint64_t length) {
     [self.pause setTitle:self.playing ? @"Pause" : @"Play" forState:UIControlStateNormal];
     if (self.playing) [self advance];
 }
+// Render exactly one image ahead while the previous frame is visible.
+// Slow devices extend a frame instead of skipping unsent data.
 - (void)advance {
     if (!self.playing || self.closed || self.busy) return;
     self.busy = YES;
     NSUInteger index = self.next;
     uint32_t part = self.part, generation = self.generation;
+    CFTimeInterval deadline = self.shownAt + 1.0/self.fps;
     dispatch_async(self.queue, ^{
         @autoreleasepool {
             UIImage *image = [self loadPart:part] ? [self.sender frame:index] : nil;
             NSUInteger count = self.sender.count;
-            dispatch_async(dispatch_get_main_queue(), ^{
-                if (self.closed) return;
-                if (generation!=self.generation) {
-                    self.busy=NO;
-                    [self advance];
-                    return;
-                }
-                if (!image) {
+            double delay = MAX(0.0,deadline-CACurrentMediaTime());
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(delay*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
+                self.busy = NO;
+                if (self.closed || !self.playing) return;
+                if (generation!=self.generation) { [self advance]; return; }
+                if (!image || !count) {
                     self.hint.text = @"Couldn’t display frame. Save the text instead.";
                     self.pause.enabled = NO;
+                    self.playing = NO;
                     return;
                 }
-                if (self.playing) {
-                    self.symbol.image = image;
-                    self.count = count;
-                    self.hint.text = self.parts ?
-                        [NSString stringWithFormat:@"Part %u of %u · Frame %lu of %lu",part+1,self.parts,
-                         (unsigned long)index+1,(unsigned long)count] :
-                        [NSString stringWithFormat:@"Scan with TransferMate 0.3+  ·  %lu / %lu",
-                                      (unsigned long)index+1,(unsigned long)self.count];
-                    self.next = (index+1)%self.count;
-                    if (self.parts && !self.next) self.part = (part+1)%self.parts;
-                }
-                if (self.parts || self.count > 1) {
-                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC/(self.fast ? 8 : 4)),dispatch_get_main_queue(),^{
-                        self.busy = NO;
-                        [self advance];
-                    });
-                }
+                self.symbol.image = image;
+                self.shownAt = CACurrentMediaTime();
+                self.count = count;
+                self.hint.text = self.parts ?
+                    [NSString stringWithFormat:@"Part %u of %u · Frame %lu of %lu",part+1,self.parts,
+                     (unsigned long)index+1,(unsigned long)count] :
+                    [NSString stringWithFormat:@"Scan with TransferMate 0.3+  ·  %lu / %lu",
+                     (unsigned long)index+1,(unsigned long)count];
+                self.next = (index+1)%count;
+                if (self.parts && !self.next) self.part = (part+1)%self.parts;
+                if (self.parts || count>1) [self advance];
             });
         }
     });

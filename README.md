@@ -1,4 +1,4 @@
-# TransferMate 0.4.0
+# TransferMate 0.5.0
 
 Transfer files between offline iPhones using text, QR or a looping CauliGlyph colour display. No server, network connection, pairing or account is involved. The complete code or sequence carries the data. It is not encrypted. Only share with people who should have a copy.
 
@@ -17,7 +17,22 @@ Install 0.4 or later on both phones. Choose the 0.3+ send button. For codes too 
 
 The receiving phone records one transfer at a time. Each completed part survives **Pause scan** and app restarts. To resume, tap **Scan QR or CauliGlyph** and use **Go to part** on the sender to enter the receiver’s **Next needed** number. If necessary, select the same unchanged file with the same name on the sender again. It must generate exactly the same code. A different compression choice, for example due to reduced free space, can change the code. To switch to another large transfer, confirm **Discard saved parts**.
 
-The player loops automatically. At 4 fps, a full part takes at least 24 seconds. Tap **4 fps** to try 8 fps, or tap again to slow down if parts are missed. A 1 GiB incompressible file takes about 5,942 parts, at least 39.6 hours at 4 fps or 19.8 hours at 8 fps per pass, before rendering delays and retries. These are calculated times. Real camera throughput depends on lighting and both phones. For testing, start with a 20 MB local video. A code saved to Files and carried on external storage also works fully offline.
+### Playback and recovery
+
+Start at 4 fps. Tap the rate on the player to cycle through 8, 12, 16 and back to 4 fps. For long transfers, try a faster rate for a few parts and check that the receiver keeps up. Lower the rate if the number of saved parts falls behind. The player prepares one image ahead and holds each frame for at least the selected interval. It never intentionally skips a frame to catch up.
+
+| Target | Minimum time for one full part | Approximate minimum pass for 1 GiB of incompressible data |
+| --- | --- | --- |
+| 4 fps | 24 s | 39.6 hours |
+| 8 fps | 12 s | 19.8 hours |
+| 12 fps | 8 s | 13.2 hours |
+| 16 fps | 6 s | 9.9 hours |
+
+These are calculated lower bounds. Rendering, screen refresh, camera focus, rolling shutter and missed frames can extend them. Fast rates need testing on the actual phones. Start with a 20 MB local video. Saving the code to external storage in Files is another offline option.
+
+The 0.5 receiver remembers up to eight additional unfinished small groups during the same scan. If a pass drops more frames than the repairs can cover, replay that part while the scanner stays open. Only complete parts survive closing the scanner. The wire formats remain compatible with 0.4.
+
+On clear images, native code samples the calibrated 96 × 85 data grid. CauliGlyph checks and repairs the frame. If that path fails, the original pixels go through CauliGlyph’s full image recovery pipeline. Native rendering uses the installed CauliGlyph colour palette. The bundler exposes an optional frameData hook when present. Recheck this hook and the grid constants in Codec/Optics.h when updating CauliGlyph. The new optical tests compare native RGBA bytes with upstream raster output and verify rotated and dimmed frames.
 
 The receiver stores the reconstructed text in protected, backup-excluded Application Support. Only completed parts count. It verifies the whole code before decoding. If restoration runs out of space, free storage and tap **Restore saved parts**. Save the restored file before tapping **Done**, which deletes the saved parts. For incompressible data allow about 1.25 times the input size for the code, plus space for decoding and exporting. The sender also needs space for the Files import and compression trials.
 
@@ -81,7 +96,7 @@ To run a large, deterministic round trip on Linux, use the following from the re
 ~~~sh
 mkdir -p build
 source Scripts/sources.sh
-cc -O3 Tests/volumes.c "${codec[@]}" -lcrypto -o build/gigabytes
+cc -O3 Tests/volumes.c "${codec[@]}" -lcrypto -lm -o build/gigabytes
 (ulimit -v 65536 && build/gigabytes 4294967313)
 ~~~
 

@@ -48,7 +48,7 @@
     [self.view addSubview:cancel];
     self.cancelButton = cancel;
     self.volumes = [Volumes new];
-    if (self.volumes.total) {
+    if (self.volumes.total && !self.volumes.complete) {
         self.hint.text = self.volumes.summary;
         [cancel setTitle:@"Pause scan" forState:UIControlStateNormal];
     }
@@ -171,9 +171,10 @@
             issue = [self.volumes accept:payload];
             payload = nil;
         }
-        if (!payload && !issue && !got && !before && !multipart) return;
-        BOOL complete = self.volumes.complete;
-        NSString *summary = self.volumes.total ? self.volumes.summary : nil;
+        // Ignore repeated camera samples of the same screen frame.
+        if (!payload && !issue && !multipart && got==before) return;
+        BOOL complete = multipart && !issue && self.volumes.complete;
+        NSString *summary = self.volumes.total && !self.volumes.complete ? self.volumes.summary : nil;
         dispatch_async(dispatch_get_main_queue(), ^{
             if (self.closed) return;
             if (complete) {

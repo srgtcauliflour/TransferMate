@@ -566,8 +566,8 @@ static bool progress(void *context, uint64_t done, uint64_t total) {
             if (self.parts) {
                 [self button:[NSString stringWithFormat:@"Show CauliGlyph · %u parts",self.parts]
                     primary:YES action:@selector(playGlyph)];
-                unsigned minutes = (unsigned)(((uint64_t)(self.parts-1)*24+59)/60);
-                [self label:[NSString stringWithFormat:@"Both phones need 0.4+. About %u h %02u min per pass at 4 fps, plus rendering and retries. The receiver saves completed parts. Use Go to part to replay a gap.",minutes/60,minutes%60] style:UIFontTextStyleSubheadline];
+                unsigned minutes = (unsigned)(((uint64_t)self.parts*24+59)/60);
+                [self label:[NSString stringWithFormat:@"Both phones need 0.4+. Allow about %u h %02u min per pass at 4 fps, plus retries. Tap the speed to try a faster rate. If parts are missed, slow down and use Go to part.",minutes/60,minutes%60] style:UIFontTextStyleSubheadline];
             } else {
                 [self label:@"Above the 65 GiB optical payload limit. Save the text file instead." style:UIFontTextStyleSubheadline];
             }

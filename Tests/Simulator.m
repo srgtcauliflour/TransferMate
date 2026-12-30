@@ -1,5 +1,6 @@
 // Compiled into the simulator test executable only.
 #import "../App/Main.m"
+#import "Optics.h"
 
 @interface SmokeTest : NSObject
 @end
@@ -66,6 +67,23 @@
                     return @"Duplicate or incomplete frame failed";
             }
             if (![packet isEqual:restored]) return @"CC1 reconstruction failed";
+            if (!trial) {
+                // Raise the black marker level above the native threshold.
+                // The original full reader must still recognise the payload.
+                UIImage *image = [sender frame:0];
+                if (!image) return @"Missing image";
+                CGImageRef cg = CGImageRetain(image.CGImage);
+                NSMutableData *dim = [CFBridgingRelease(CGDataProviderCopyData(CGImageGetDataProvider(cg))) mutableCopy];
+                CGImageRelease(cg);
+                uint8_t *p = dim.mutableBytes;
+                for (NSUInteger j=0;j<dim.length;j+=4) {
+                    if (!p[j] && !p[j+1] && !p[j+2]) p[j]=p[j+1]=p[j+2]=90;
+                }
+                uint8_t cells[TM_SYMBOLS];
+                if (tm_sample(p,TM_SIDE,TM_SIDE,cells) ||
+                    ![packet isEqual:[reader readRGBA:dim width:TM_SIDE height:TM_SIDE]])
+                    return @"Full-image fallback failed";
+            }
             [vc home];
             NSURL *code = [NSURL fileURLWithPath:[documents stringByAppendingPathComponent:@"incoming.txt"]];
             FILE *incoming = fopen(code.fileSystemRepresentation,"wb");

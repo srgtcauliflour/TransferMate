@@ -31,7 +31,7 @@ bundle=com.srgtcauliflour.TransferMate
 data=$(xcrun simctl get_app_container "$device" "$bundle" data)
 rm -f "$data/Documents/smoke.txt" "$data/Documents/hello.txt"
 xcrun simctl launch "$device" "$bundle"
-for i in {1..60}; do
+for i in {1..150}; do
     if test -f "$data/Documents/smoke.txt"; then
         cat "$data/Documents/smoke.txt"
         grep -qx PASS "$data/Documents/smoke.txt"

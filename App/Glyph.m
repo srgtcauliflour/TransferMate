@@ -2,6 +2,7 @@
 #import <JavaScriptCore/JavaScriptCore.h>
 #import <CommonCrypto/CommonDigest.h>
 #import "Transfer.h"
+#import "Optics.h"
 
 static NSData *identifier(NSData *data) {
     unsigned char md[CC_SHA256_DIGEST_LENGTH];
@@ -34,6 +35,7 @@ static NSData *copyBytes(JSValue *value, size_t expected) {
 
 @interface Glyph ()
 @property(nonatomic,strong) JSContext *js;
+@property(nonatomic,strong) NSData *palette;
 @property(nonatomic) NSUInteger count, received;
 @property(nonatomic,copy) NSString *issue;
 @end
@@ -59,12 +61,11 @@ static NSData *copyBytes(JSValue *value, size_t expected) {
 }
 - (UIImage *)frame:(NSUInteger)index {
     if (index >= self.count) return nil;
-    JSValue *image = [self.js[@"tmFrame"] callWithArguments:@[@(index)]];
-    if (!image.isObject) return nil;
-    size_t width = image[@"width"].toUInt32;
-    if (!width || width > 2048 || width != image[@"height"].toUInt32) return nil;
-    NSData *pixels = copyBytes(image[@"data"],width*width*4);
-    if (!pixels) return nil;
+    if (!self.palette) self.palette = copyBytes([self.js[@"tmPalette"] callWithArguments:@[]],40);
+    NSData *grid = copyBytes([self.js[@"tmGrid"] callWithArguments:@[@(index)]],TM_GRID*TM_GRID);
+    size_t width = TM_SIDE;
+    NSMutableData *pixels = [NSMutableData dataWithLength:width*width*4];
+    if (!grid || !self.palette || !tm_render(grid.bytes,self.palette.bytes,pixels.mutableBytes)) return nil;
     CGColorSpaceRef rgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
     CGDataProviderRef provider = CGDataProviderCreateWithCFData((__bridge CFDataRef)pixels);
     CGImageRef cg = CGImageCreate(width,width,8,32,width*4,rgb,
@@ -80,10 +81,20 @@ static NSData *copyBytes(JSValue *value, size_t expected) {
     self.issue = nil;
     if (width < 220 || height < 220 || width > 4096 || height > 4096 ||
         width*height > 5000000 || rgba.length != width*height*4) return nil;
-    JSValue *input = array(self.js,rgba);
-    if (!input) return nil;
-    JSValue *frame = [self.js[@"tmRead"] callWithArguments:@[input,@(width),@(height)]];
-    if (!frame.isObject) return nil;
+    JSValue *frame = nil;
+    NSMutableData *symbols = [NSMutableData dataWithLength:TM_SYMBOLS];
+    if (tm_sample(rgba.bytes,width,height,symbols.mutableBytes)) {
+        JSValue *input = array(self.js,symbols);
+        if (input) frame = [self.js[@"tmSymbols"] callWithArguments:@[input]];
+    }
+    if (!frame.isObject) {
+        // No confident native sample or a failed CC1 check. Give the full
+        // original image to CauliGlyph for colour, blur and alignment retries.
+        JSValue *input = array(self.js,rgba);
+        if (!input) return nil;
+        frame = [self.js[@"tmRead"] callWithArguments:@[input,@(width),@(height)]];
+    }
+    if (!frame.isObject || frame[@"ignored"].toBool) return nil;
     if (frame[@"conflict"].toBool) {
         self.issue = @"Different or conflicting frame. Resume the original scan or cancel.";
         return nil;

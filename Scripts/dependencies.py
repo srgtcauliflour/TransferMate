@@ -56,6 +56,11 @@ def bundle(path):
         ('catch{}', 'catch(ignored){}')
     ]:
         js = js.replace(before,after)
+    # Optional acceleration hook. The public readOptical API is always
+    # retained for recovery and for revisions without this internal helper.
+    if 'function frameData(values,depth,attempt)' in js:
+        js = js.replace('return Object.freeze({encode,decode,readOptical,',
+                        'return Object.freeze({frameData,encode,decode,readOptical,')
     if '?.' in js or '??' in js:
         raise SystemExit('Review new JS syntax for iOS 12 compatibility.')
     path.write_text('var globalThis=this;\n'+js+'\n'+Path('App/GlyphBridge.js').read_text())

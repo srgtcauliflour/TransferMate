@@ -43,11 +43,12 @@ const parts = [0,1].map(i=>{
   return packet
 })
 context.tmStart(parts[0],digest(parts[0]))
-read(0)
-for (const packet of parts.reverse()) {
+for (let i=0;i<40;i++) read(i)
+for (const [pass,packet] of parts.reverse().entries()) {
   assert.equal(context.tmStart(packet,digest(packet)),96)
   let final
-  for(let i=1;i<=80;i++) final=read(i)
+  // On the second visit only the remaining half is visible.
+  for(let i=pass?40:1;i<=(pass?79:80);i++) final=read(i)
   assert.deepEqual(Buffer.from(final.bytes),packet)
   const img=context.tmFrame(81)
   assert.equal(context.tmRead(img.data,img.width,img.height),null)

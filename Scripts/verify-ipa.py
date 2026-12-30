@@ -25,5 +25,8 @@ with zipfile.ZipFile(root / 'build/TransferMate.ipa') as ipa:
     assert b'initForOpeningContentTypes:asCopy:' in exe
     assert b'documentPicker:didPickDocumentsAtURLs:' in exe
     assert b'application:openURL:options:' in exe
-    assert b'tmFrame' in ipa.read(folder+'Glyph.js')
+    script = ipa.read(folder+'Glyph.js')
+    for entry in (b'tmGrid', b'tmPalette', b'tmSymbols', b'tmRead'):
+        assert entry in script and entry in exe, 'Missing optical bridge function'
+    assert b'_tm_sample' in exe and b'_tm_render' in exe
     print('PASS arm64 IPA, copy import and Files open-in declarations', info['CFBundleShortVersionString'])

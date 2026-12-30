@@ -16,8 +16,8 @@ permissions:
   contents: read
 jobs:
   build:
-    runs-on: ${{ inputs.runner || 'macos-15' }}
-    timeout-minutes: 40
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
+    timeout-minutes: 60
     env:
       DEVELOPER_DIR: ${{ inputs.runner == 'macos-26' && '/Applications/Xcode_26.6.app/Contents/Developer' || '/Applications/Xcode_16.4.app/Contents/Developer' }}
     steps:
@@ -29,7 +29,7 @@ jobs:
       - name: Compile and validate unsigned arm64 IPA
         run: bash Scripts/build.sh
       - name: Exercise the integrated app in the iPhone simulator
-        timeout-minutes: 15
+        timeout-minutes: 25
         run: bash Scripts/smoke.sh
       - uses: actions/upload-artifact@v6
         with:
@@ -39,5 +39,5 @@ jobs:
           compression-level: 0
           retention-days: 30
       - name: Tap a local file through the system document picker
-        timeout-minutes: 15
+        timeout-minutes: 25
         run: bash Scripts/picker-ui.sh
