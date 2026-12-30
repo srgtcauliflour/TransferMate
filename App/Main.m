@@ -151,7 +151,7 @@ static UIImage *makeQR(NSString *code) {
     self.payloadSize = 0;
     self.parts = 0;
     self.incoming = nil;
-    [self startPage:@"TransferMate" detail:@"Choose a file below or share it from Files to TransferMate. Both phones can stay offline."];
+    [self startPage:@"TransferMate" detail:@"Select one file and tap Open, or share it from Files to TransferMate. Both phones can stay offline."];
     [self label:@"Send a file" style:UIFontTextStyleTitle2];
     UIButton *open = [self button:@"Choose file for TransferMate 0.3+" primary:YES action:@selector(choose:)];
     open.tag = 1;
@@ -291,7 +291,9 @@ static UIImage *makeQR(NSString *code) {
     } else {
         picker = [[UIDocumentPickerViewController alloc] initWithDocumentTypes:@[@"public.data"] inMode:UIDocumentPickerModeImport];
     }
-    picker.allowsMultipleSelection = NO;
+    // Files shows selection marks and an explicit Open button. The
+    // delegate still enforces a single file per transfer.
+    if (@available(iOS 14, *)) picker.allowsMultipleSelection = YES;
     // Let Files use its system presentation and native selection controls.
     if (@available(iOS 13, *)) picker.modalPresentationStyle = UIModalPresentationAutomatic;
     picker.delegate = self;
@@ -308,12 +310,17 @@ static UIImage *makeQR(NSString *code) {
 }
 // A provider may finish its callback before UIKit finishes closing Files.
 // Finish dismissal before starting work or presenting errors. Consume once.
-- (void)finishPicker:(UIDocumentPickerViewController *)picker url:(NSURL *)url cancelled:(BOOL)cancelled {
+- (void)finishPicker:(UIDocumentPickerViewController *)picker urls:(NSArray<NSURL *> *)urls cancelled:(BOOL)cancelled {
     if (!picker || picker != self.activePicker) return;
     self.activePicker = nil;
     picker.delegate = nil;
     void (^ready)(void) = ^{
         if (cancelled) return;
+        if (urls.count>1) {
+            [self message:@"Choose one file" detail:@"Select just one file in Files, then tap Open."];
+            return;
+        }
+        NSURL *url = urls.firstObject;
         if (!url.isFileURL) {
             [self message:@"No file received" detail:@"Pick a downloaded file in On My iPhone, or share it from Files to TransferMate."];
             return;
@@ -337,13 +344,13 @@ static UIImage *makeQR(NSString *code) {
     }
 }
 - (void)documentPicker:(UIDocumentPickerViewController *)picker didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
-    [self finishPicker:picker url:urls.firstObject cancelled:NO];
+    [self finishPicker:picker urls:urls cancelled:NO];
 }
 - (void)documentPicker:(UIDocumentPickerViewController *)picker didPickDocumentAtURL:(NSURL *)url {
-    [self finishPicker:picker url:url cancelled:NO];
+    [self finishPicker:picker urls:(url ? @[url] : @[]) cancelled:NO];
 }
 - (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)picker {
-    [self finishPicker:picker url:nil cancelled:YES];
+    [self finishPicker:picker urls:@[] cancelled:YES];
 }
 - (BOOL)receiveFile:(NSURL *)url {
     [self loadViewIfNeeded];

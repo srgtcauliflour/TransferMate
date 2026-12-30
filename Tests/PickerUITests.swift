@@ -50,9 +50,13 @@ final class PickerUITests: XCTestCase {
             file.tap()
         }
         let ready = app.staticTexts["Code ready"]
-        if !ready.waitForExistence(timeout: 4) {
-            let open = app.buttons["Open"].firstMatch
-            if open.exists && open.isHittable { open.tap() }
+        let open = app.buttons["Open"].firstMatch
+        if open.waitForExistence(timeout: 6) {
+            guard open.isEnabled && open.isHittable else {
+                print(app.debugDescription)
+                return XCTFail("Open is disabled after selecting hello.txt")
+            }
+            open.tap()
         }
         guard ready.waitForExistence(timeout: 30) else {
             print(app.debugDescription)

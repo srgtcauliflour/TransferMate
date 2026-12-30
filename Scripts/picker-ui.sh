@@ -2,6 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 device=$(cat build/simulator-id)
+trap 'xcrun simctl shutdown "$device" || true' EXIT
 cp App/Info.plist build/Picker-Info.plist
 plutil -replace CFBundleIdentifier -string '$(PRODUCT_BUNDLE_IDENTIFIER)' build/Picker-Info.plist
 plutil -replace CFBundleExecutable -string '$(EXECUTABLE_NAME)' build/Picker-Info.plist

@@ -1,10 +1,10 @@
-# TransferMate 0.5.1
+# TransferMate 0.5.2
 
 Transfer files between offline iPhones using text, QR or a looping CauliGlyph colour display. No server, network connection, pairing or account is involved. The complete code or sequence carries the data. It is not encrypted. Only share with people who should have a copy.
 
 ## Send and receive
 
-1. Tap **Choose file for TransferMate 0.3+** if the receiver has this version or newer. For unknown or older receivers use **Choose file for older versions**. Pick a file already on your iPhone.
+1. Tap **Choose file for TransferMate 0.3+** if the receiver has this version or newer. For unknown or older receivers use **Choose file for older versions**. Select one file already on your iPhone and tap **Open** if prompted. If multiple files are selected the app asks you to choose just one.
 2. For a visual transfer, tap **Show CauliGlyph** and point the receiving iPhone’s **Scan QR or CauliGlyph** at the whole square. Keep all four corner markers in view and centre the display. Start at any point. Leave it running until the receiver finishes, even if it takes several loops. You can pause a frame to hold it still.
 3. For text, copy or save the full code. On the receiver use **Restore from code** or **Open a text file**. A standard QR is also available for short codes. The scanner accepts both formats.
 4. Once the receiver verifies the file, tap **Save to Files** before **Done**. Select On My iPhone for local storage. External share targets and cloud file providers may require connectivity.

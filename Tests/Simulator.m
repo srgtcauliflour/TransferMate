@@ -33,8 +33,8 @@
         @autoreleasepool {
             [vc home];
             UIDocumentPickerViewController *picker = [vc importPicker];
-            if (picker.delegate != vc || picker.allowsMultipleSelection ||
-                picker.documentPickerMode != UIDocumentPickerModeOpen) return @"Not a single-file open picker";
+            if (picker.delegate != vc || !picker.allowsMultipleSelection ||
+                picker.documentPickerMode != UIDocumentPickerModeOpen) return @"Missing explicit Files confirmation";
             vc.activePicker = picker;
             [vc documentPickerWasCancelled:picker];
             if (vc.activePicker || !vc.input) return @"Picker cancellation failed";

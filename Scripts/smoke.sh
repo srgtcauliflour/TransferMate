@@ -37,6 +37,8 @@ for i in {1..150}; do
         grep -qx PASS "$data/Documents/smoke.txt"
         test -s "$data/Documents/hello.txt"
         printf '%s' "$device" > build/simulator-id
+        # Keep Files and its local fixture provider warm for the UI test.
+        if [[ "${GITHUB_ACTIONS:-}" == "true" ]]; then trap - EXIT; fi
         exit 0
     fi
     sleep 1
